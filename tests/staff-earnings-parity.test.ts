@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, previousSaturdayThroughYesterdayRange, staffAppointmentMinutes } from '../backend/earnings.ts';
+import { calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayCalendarWeekRange, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, previousSaturdayThroughYesterdayRange, staffAppointmentMinutes } from '../backend/earnings.ts';
 
 const now = new Date(2026, 8, 26, 12, 0, 0).getTime();
 const startOfSunday = new Date(2026, 8, 20, 0, 0, 0).getTime();
@@ -52,6 +52,16 @@ test('active earnings period rolls from Saturday 17:00 to the following Saturday
   ];
   const lines = calculateUnpaidStaffEarnings(orders, [], [], range.from, range.to);
   assert.deepEqual(lines.map(line => line.amount), [100, 200]);
+});
+
+test('current payment week includes all of Saturday through Friday regardless of the 17:00 cutoff', () => {
+  const beforeCutoff = currentSaturdayCalendarWeekRange(new Date('2026-11-28T16:59:00+03:00'));
+  const afterCutoff = currentSaturdayCalendarWeekRange(new Date('2026-11-28T17:01:00+03:00'));
+
+  assert.equal(new Date(beforeCutoff.from).toISOString(), '2026-11-27T21:00:00.000Z');
+  assert.equal(new Date(beforeCutoff.to).toISOString(), '2026-12-04T21:00:00.000Z');
+  assert.equal(beforeCutoff.from, afterCutoff.from);
+  assert.equal(beforeCutoff.to, afterCutoff.to);
 });
 
 test('earnings week changes at Saturday 17:00 in Nairobi', () => {

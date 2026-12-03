@@ -15,14 +15,12 @@ function todayInNairobi() {
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
-function nextSaturdayPayrollStartInNairobi() {
+function nextSaturdayCalendarWeekStartInNairobi() {
   const [year, month, day] = todayInNairobi().split('-').map(Number);
   const target = new Date(Date.UTC(year, month - 1, day));
-  const nairobiHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Nairobi', hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
-  let daysUntilSaturday = (6 - target.getUTCDay() + 7) % 7;
-  if (daysUntilSaturday === 0 && nairobiHour >= 17) daysUntilSaturday = 7;
+  const daysUntilSaturday = (6 - target.getUTCDay() + 7) % 7 || 7;
   target.setUTCDate(target.getUTCDate() + daysUntilSaturday);
-  return Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate()) - 3 * 60 * 60 * 1000 + 17 * 60 * 60 * 1000;
+  return Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate()) - 3 * 60 * 60 * 1000;
 }
 
 function Finance() {
@@ -38,9 +36,7 @@ function Finance() {
   const [payouts, setPayouts] = useState<PayoutBatch[]>([]);
   const [paystackBatches, setPaystackBatches] = useState<PaystackPayrollBatch[]>([]);
   const [staff, setStaff] = useState<Staff[]>([]);
-  const [lastWeekStaff, setLastWeekStaff] = useState<Staff[]>([]);
   const [payrollPeriod, setPayrollPeriod] = useState<{ from: number; to: number } | null>(null);
-  const [lastWeekPeriod, setLastWeekPeriod] = useState<{ from: number; to: number } | null>(null);
   const [payrollLoading, setPayrollLoading] = useState(true);
   const [payrollError, setPayrollError] = useState('');
   const [paystackConfigured, setPaystackConfigured] = useState(false);
@@ -55,7 +51,6 @@ function Finance() {
   const [earningsDeleteRange, setEarningsDeleteRange] = useState({ from: '', to: '' });
   const [form, setForm] = useState({ category: 'Supplies', amount: 0, note: '', date: new Date().toISOString().slice(0, 10) });
   const [breakdownStaff, setBreakdownStaff] = useState<Staff | null>(null);
-  const [breakdownPeriod, setBreakdownPeriod] = useState<'current' | 'last-week'>('current');
   const [breakdown, setBreakdown] = useState<WeeklyStaffWorkReport | null>(null);
   const [breakdownLoading, setBreakdownLoading] = useState(false);
   const [breakdownError, setBreakdownError] = useState('');
@@ -63,12 +58,10 @@ function Finance() {
   const loadPayroll = () => {
     setPayrollLoading(true);
     setPayrollError('');
-    Promise.all([PayrollApi.staff('current'), PayrollApi.staff('last-week')])
-      .then(([currentPayroll, lastWeekPayroll]) => {
-        setStaff(currentPayroll.items);
-        setPayrollPeriod(currentPayroll.period);
-        setLastWeekStaff(lastWeekPayroll.items);
-        setLastWeekPeriod(lastWeekPayroll.period);
+    PayrollApi.staff('this-week')
+      .then(payroll => {
+        setStaff(payroll.items);
+        setPayrollPeriod(payroll.period);
       })
       .catch((cause: any) => setPayrollError(cause?.message || 'Could not load this week’s payroll data.'))
       .finally(() => setPayrollLoading(false));
@@ -101,7 +94,7 @@ function Finance() {
       refreshAtWeekStart();
       const retry = window.setInterval(refreshAtWeekStart, 60_000);
       rolloverRetry = retry;
-    }, Math.max(0, nextSaturdayPayrollStartInNairobi() - Date.now()));
+    }, Math.max(0, nextSaturdayCalendarWeekStartInNairobi() - Date.now()));
     return () => {
       window.clearTimeout(timeout);
       if (rolloverRetry !== undefined) window.clearInterval(rolloverRetry);
@@ -135,7 +128,7 @@ function Finance() {
   };
 
   const sendPayroll = async () => {
-    const recipients = lastWeekStaff.map(member => ({ staffId: member.id, amountKES: (member.commissionEarnedWeek || 0) + (member.assistantEarnedWeek || 0), phone: member.phone })).filter(recipient => recipient.amountKES > 0);
+    const recipients = staff.map(member => ({ staffId: member.id, amountKES: (member.commissionEarnedWeek || 0) + (member.assistantEarnedWeek || 0), phone: member.phone })).filter(recipient => recipient.amountKES > 0);
     if (!recipients.length) { toast('Enter a salary amount for at least one employee.', 'error'); return; }
     if (recipients.some(recipient => !/^(?:\+?254|0)[17]\d{8}$/.test(recipient.phone.replace(/\s+/g, '')))) { toast('Every selected employee needs a valid Kenyan phone number.', 'error'); return; }
     if (!window.confirm(`Send ${fmtMoney(recipients.reduce((sum, recipient) => sum + recipient.amountKES, 0), 'KES')} to ${recipients.length} employees now?`)) return;
@@ -154,10 +147,10 @@ function Finance() {
     const recipients = paystackRecipients;
     if (!recipients.length) { toast('No unpaid KES earnings are available to transfer.', 'error'); return; }
     const totalKES = recipients.reduce((sum, item) => sum + item.amountKES, 0);
-    if (!window.confirm(`Submit ${fmtMoney(totalKES, 'KES')} for ${recipients.length} staff member${recipients.length === 1 ? '' : 's'} to Paystack for last week (${lastWeekDateRange})? Earnings will be marked paid only after Paystack confirms each transfer.`)) return;
+    if (!window.confirm(`Submit ${fmtMoney(totalKES, 'KES')} for ${recipients.length} staff member${recipients.length === 1 ? '' : 's'} to Paystack for this week (${payrollDateRange})? Earnings will be marked paid only after Paystack confirms each transfer.`)) return;
     setPayrollSending(true);
     try {
-      const response = await PayrollApi.sendPaystack(recipients.map(({ member }) => member.id), Object.fromEntries(recipients.map(({ member, amountKES }) => [member.id, amountKES])), 'last-week');
+      const response = await PayrollApi.sendPaystack(recipients.map(({ member }) => member.id), Object.fromEntries(recipients.map(({ member, amountKES }) => [member.id, amountKES])), 'this-week');
       const result = response.data;
       toast(`Paystack accepted ${result.pendingCount + result.successCount}/${result.employeeCount} transfers. Only confirmed transfers are marked paid.`, 'success');
       loadPayroll();
@@ -207,21 +200,15 @@ function Finance() {
   const revenueKES = data?.revenueByCurrency.KES || 0;
   const staffEarningsKES = data?.commissionsByCurrency.KES || 0;
   const profitKES = data?.estimatedProfitByCurrency.KES || 0;
-  const payrollDateFormatter = new Intl.DateTimeFormat(undefined, { timeZone: 'Africa/Nairobi' });
-  const payrollDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
-    timeZone: 'Africa/Nairobi', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const currentPayrollDateRange = payrollPeriod
-    ? `${payrollDateTimeFormatter.format(new Date(payrollPeriod.from))} – ${payrollDateTimeFormatter.format(new Date(Math.max(payrollPeriod.from, payrollPeriod.to - 1)))} EAT`
-    : 'Saturday 17:00 through the following Saturday 17:00 EAT';
-  const lastWeekDateRange = lastWeekPeriod
-    ? `${payrollDateFormatter.format(new Date(lastWeekPeriod.from))} – ${payrollDateFormatter.format(new Date(Math.max(lastWeekPeriod.from, lastWeekPeriod.to - 1)))}`
-    : 'last Saturday through Friday';
+  const payrollDateFormatter = new Intl.DateTimeFormat(undefined, { timeZone: 'Africa/Nairobi', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const payrollDateRange = payrollPeriod
+    ? `${payrollDateFormatter.format(new Date(payrollPeriod.from))} – ${payrollDateFormatter.format(new Date(Math.max(payrollPeriod.from, payrollPeriod.to - 1)))}`
+    : 'Saturday through Friday EAT';
   const selectedEarningsLabel = range === 'today' ? 'today' : range === 'week' ? 'this week' : range === 'month' ? 'the last 30 days' : 'all time';
   const totalUnpaidEarnings = (member: Staff) => Number(member.commissionEarnedWeek || 0) + Number(member.assistantEarnedWeek || 0);
   const reportEarningsByStaffId = new Map((data?.staffEarnings || []).filter(item => item.currency === 'KES')
     .map(item => [String(item.staffId), item]));
-  const payrollStaff = lastWeekStaff.filter(member => member.employmentStatus !== 'laid-off')
+  const payrollStaff = staff.filter(member => member.employmentStatus !== 'laid-off')
     .sort((first, second) => totalUnpaidEarnings(second) - totalUnpaidEarnings(first) || first.name.localeCompare(second.name));
   const paystackRecipients = payrollStaff.map(member => ({ member, amountKES: Math.round(totalUnpaidEarnings(member)) })).filter(item => item.amountKES > 0);
   const paystackRecipientsMissingCount = paystackRecipients.filter(({ member }) => member.paystackRecipientMode !== 'live'
@@ -239,13 +226,12 @@ function Finance() {
     };
   }).sort((first, second) => second.commission + second.assistantEarnings - first.commission - first.assistantEarnings
     || first.member.name.localeCompare(second.member.name));
-  const openBreakdown = async (member: Staff, period: 'current' | 'last-week' = 'current') => {
+  const openBreakdown = async (member: Staff) => {
     setBreakdownStaff(member);
-    setBreakdownPeriod(period);
     setBreakdown(null);
     setBreakdownError('');
     setBreakdownLoading(true);
-    try { setBreakdown(await AppointmentsApi.staffWeeklyWork(member.id, undefined, period === 'last-week' ? 'last-week' : undefined)); }
+    try { setBreakdown(await AppointmentsApi.staffWeeklyWork(member.id, undefined, 'this-week')); }
     catch (cause: any) { setBreakdownError(cause?.message || 'Could not load this staff member’s appointment earnings.'); }
     finally { setBreakdownLoading(false); }
   };
@@ -272,15 +258,15 @@ function Finance() {
     timeZone: 'Africa/Nairobi', day: 'numeric', month: 'long', year: 'numeric',
   }).format(new Date(`${dailyDate}T12:00:00+03:00`));
   const downloadPayroll = () => {
-    const startDate = lastWeekPeriod ? new Date(lastWeekPeriod.from) : new Date();
-    const endDate = lastWeekPeriod ? new Date(lastWeekPeriod.to) : new Date();
+    const startDate = payrollPeriod ? new Date(payrollPeriod.from) : new Date();
+    const endDate = payrollPeriod ? new Date(payrollPeriod.to) : new Date();
     const dateKey = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
     const totalCommission = payrollStaff.reduce((sum, member) => sum + (member.commissionEarnedWeek || 0), 0);
     const totalAssistant = payrollStaff.reduce((sum, member) => sum + (member.assistantEarnedWeek || 0), 0);
     const totalPayable = payrollStaff.reduce((sum, member) => sum + Math.round((member.commissionEarnedWeek || 0) + (member.assistantEarnedWeek || 0)), 0);
     const rows: (string | number)[][] = [
       ['BRAIDY SALON weekly payroll'],
-      ['Earnings period', lastWeekDateRange],
+      ['Earnings period', payrollDateRange],
       ['Generated', new Date().toLocaleString()],
       [],
       ['Staff ID', 'Staff name', 'Role', 'Phone', 'Branch', 'Commission (KES)', 'Assistant earnings (KES)', 'Total earnings (KES)'],
@@ -392,16 +378,16 @@ function Finance() {
       )}
 
       <Card className="p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4"><div><h2 className="font-semibold">Last week’s unpaid payroll</h2><p className="text-xs text-[#6E6E73]">Completed period: {lastWeekDateRange}. Earnings are counted only once an appointment is completed.</p></div><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={downloadPayroll} disabled={payrollLoading || !payrollStaff.length}><Download size={16} aria-hidden="true" />Download payroll CSV</Button><Button variant="secondary" onClick={loadPayroll} disabled={payrollLoading}>{payrollLoading ? 'Refreshing…' : 'Refresh payroll'}</Button><Button variant="secondary" onClick={sendPayroll} disabled={payrollSending || payrollLoading}>{payrollSending ? 'Sending…' : 'Send M-Pesa batch'}</Button>{canSendPaystack && <><Button variant="secondary" onClick={syncPaystackRecipients} disabled={recipientsSyncing || payrollSending || payrollLoading}><Users size={16} aria-hidden="true" />{recipientsSyncing ? 'Syncing…' : 'Sync recipients'}</Button>{paystackConfigured && <Button onClick={sendPaystackPayroll} disabled={payrollSending || payrollLoading || recipientsSyncing || !paystackRecipients.length || paystackRecipientsMissingCount > 0}>{payrollSending ? 'Submitting…' : 'Pay'}</Button>}</>}</div></div>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4"><div><h2 className="font-semibold">This week’s unpaid payroll</h2><p className="text-xs text-[#6E6E73]">Current period: {payrollDateRange}. Earnings are counted only once an appointment is completed.</p></div><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={downloadPayroll} disabled={payrollLoading || !payrollStaff.length}><Download size={16} aria-hidden="true" />Download payroll CSV</Button><Button variant="secondary" onClick={loadPayroll} disabled={payrollLoading}>{payrollLoading ? 'Refreshing…' : 'Refresh payroll'}</Button><Button variant="secondary" onClick={sendPayroll} disabled={payrollSending || payrollLoading}>{payrollSending ? 'Sending…' : 'Send M-Pesa batch'}</Button>{canSendPaystack && <><Button variant="secondary" onClick={syncPaystackRecipients} disabled={recipientsSyncing || payrollSending || payrollLoading}><Users size={16} aria-hidden="true" />{recipientsSyncing ? 'Syncing…' : 'Sync recipients'}</Button>{paystackConfigured && <Button onClick={sendPaystackPayroll} disabled={payrollSending || payrollLoading || recipientsSyncing || !paystackRecipients.length || paystackRecipientsMissingCount > 0}>{payrollSending ? 'Submitting…' : 'Pay'}</Button>}</>}</div></div>
         {paystackConfigured ? <p className="mb-3 text-xs text-[#6E6E73]">Live Paystack KES transfers are configured. Sync recipients before sending; each click submits one bulk transfer request to their registered M-PESA numbers.</p> : <p className="mb-3 text-xs text-[#6E6E73]">Paystack payroll requires a live secret key in the backend environment.</p>}
         {paystackConfigured && paystackRecipientsMissingCount > 0 && <p role="status" className="mb-3 text-xs text-amber-700">{paystackRecipientsMissingCount} staff recipient{paystackRecipientsMissingCount === 1 ? '' : 's'} need syncing before Paystack can send.</p>}
-        {!payrollLoading && !payrollError && <div className="my-4 flex flex-col gap-1 border-y border-black/10 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Paystack deposit needed</p><p className="text-xs text-[#6E6E73]">Unpaid KES earnings from last week ({lastWeekDateRange}) for {paystackRecipients.length} staff member{paystackRecipients.length === 1 ? '' : 's'}, rounded per person.</p></div><p className="text-lg font-semibold">{fmtMoney(paystackDepositTotalKES, 'KES')}</p></div>}
-        {payrollLoading ? <p className="text-sm text-[#6E6E73]">Loading staff payroll…</p> : payrollError ? <p role="alert" className="text-sm text-amber-700">{payrollError} Use “Refresh payroll” to try again.</p> : payrollStaff.length === 0 ? <p className="text-sm text-[#6E6E73]">No active staff records were returned for payroll.</p> : <><div className="space-y-2">{payrollStaff.map(member => { const commission = member.commissionEarnedWeek || 0; const assistant = member.assistantEarnedWeek || 0; const calculated = Math.round(commission + assistant); return <div key={member.id} className="flex items-center justify-between gap-3 border-b border-black/5 pb-2"><div><p className="text-sm font-medium">{member.name}</p><p className="text-xs text-[#6E6E73]">{member.phone || 'No phone number'} · {member.branchName || member.branch}</p><p className="text-xs text-[#6E6E73]">Commission {fmtMoney(commission, 'KES')} + assistant compensation {fmtMoney(assistant, 'KES')}</p></div><div className="flex items-center gap-3"><p className="font-semibold text-sm">{fmtMoney(calculated, 'KES')}</p><Button size="sm" variant="secondary" onClick={() => openBreakdown(member, 'last-week')}><Search size={14} aria-hidden="true" />Open</Button></div></div>; })}</div><div className="flex justify-between border-t border-black/10 pt-3 text-sm font-semibold"><span>Payroll sheet total (rounded per person)</span><span>{fmtMoney(payrollStaff.reduce((sum, member) => sum + Math.round(totalUnpaidEarnings(member)), 0), 'KES')}</span></div></>}
+        {!payrollLoading && !payrollError && <div className="my-4 flex flex-col gap-1 border-y border-black/10 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Paystack deposit needed</p><p className="text-xs text-[#6E6E73]">Unpaid KES earnings from this week ({payrollDateRange}) for {paystackRecipients.length} staff member{paystackRecipients.length === 1 ? '' : 's'}, rounded per person.</p></div><p className="text-lg font-semibold">{fmtMoney(paystackDepositTotalKES, 'KES')}</p></div>}
+        {payrollLoading ? <p className="text-sm text-[#6E6E73]">Loading staff payroll…</p> : payrollError ? <p role="alert" className="text-sm text-amber-700">{payrollError} Use “Refresh payroll” to try again.</p> : payrollStaff.length === 0 ? <p className="text-sm text-[#6E6E73]">No active staff records were returned for payroll.</p> : <><div className="space-y-2">{payrollStaff.map(member => { const commission = member.commissionEarnedWeek || 0; const assistant = member.assistantEarnedWeek || 0; const calculated = Math.round(commission + assistant); return <div key={member.id} className="flex items-center justify-between gap-3 border-b border-black/5 pb-2"><div><p className="text-sm font-medium">{member.name}</p><p className="text-xs text-[#6E6E73]">{member.phone || 'No phone number'} · {member.branchName || member.branch}</p><p className="text-xs text-[#6E6E73]">Commission {fmtMoney(commission, 'KES')} + assistant compensation {fmtMoney(assistant, 'KES')}</p></div><div className="flex items-center gap-3"><p className="font-semibold text-sm">{fmtMoney(calculated, 'KES')}</p><Button size="sm" variant="secondary" onClick={() => openBreakdown(member)}><Search size={14} aria-hidden="true" />Open</Button></div></div>; })}</div><div className="flex justify-between border-t border-black/10 pt-3 text-sm font-semibold"><span>Payroll sheet total (rounded per person)</span><span>{fmtMoney(payrollStaff.reduce((sum, member) => sum + Math.round(totalUnpaidEarnings(member)), 0), 'KES')}</span></div></>}
       </Card>
 
-      {breakdownStaff && <Modal title={`${breakdownStaff.name} ${breakdownPeriod === 'last-week' ? 'last-week' : 'current-week'} unpaid earnings`} onClose={closeBreakdown} footer={<Button variant="secondary" onClick={closeBreakdown}>Close</Button>}>
+      {breakdownStaff && <Modal title={`${breakdownStaff.name} this-week unpaid earnings`} onClose={closeBreakdown} footer={<Button variant="secondary" onClick={closeBreakdown}>Close</Button>}>
         <div className="space-y-4">
-          <p className="text-sm text-[#6E6E73]">Unpaid KES earnings from completed appointments for {breakdownPeriod === 'last-week' ? lastWeekDateRange : currentPayrollDateRange}. Already-paid earnings are excluded.</p>
+          <p className="text-sm text-[#6E6E73]">Unpaid KES earnings from completed appointments for {payrollDateRange}. Already-paid earnings are excluded.</p>
           {breakdownLoading ? <LoadingState label="Loading unpaid earnings…" /> : breakdownError ? <p role="alert" className="text-sm text-amber-700">{breakdownError}</p> : !breakdownLines.length ? <p className="text-sm text-[#6E6E73]">No unpaid earnings were found in this period.</p> : <>
             <div className="grid grid-cols-3 gap-3"><div className="rounded-xl bg-black/[0.03] p-3"><p className="text-xs text-[#6E6E73]">Appointments</p><p className="text-lg font-semibold">{breakdownLines.length}</p></div><div className="rounded-xl bg-black/[0.03] p-3"><p className="text-xs text-[#6E6E73]">Commission</p><p className="text-lg font-semibold">{fmtMoney(breakdownCommission, 'KES')}</p></div><div className="rounded-xl bg-black/[0.03] p-3"><p className="text-xs text-[#6E6E73]">Assistant</p><p className="text-lg font-semibold">{fmtMoney(breakdownAssistant, 'KES')}</p></div></div>
             <div className="max-h-[55vh] overflow-y-auto divide-y divide-black/5">{breakdownLines.map(({ service, line }, index) => <div key={`${service.orderId}-${line.itemKey}-${index}`} className="py-3"><div className="flex items-start justify-between gap-3"><div><p className="text-sm font-medium">{service.serviceName} · {service.customerName}</p><p className="text-xs text-[#6E6E73]">{service.appointmentDate || 'No appointment date'}{service.appointmentTime ? ` at ${service.appointmentTime}` : ''}{service.cardNumber ? ` · Card ${service.cardNumber}` : ''} · {line.role.replace('-', ' ')} · {service.appointmentStatus || 'completed'}</p></div><p className="shrink-0 text-sm font-semibold">{fmtMoney(line.amount, 'KES')}</p></div><p className="mt-1 text-xs text-[#6E6E73]">Revenue {fmtMoney(service.serviceRevenue, 'KES')} · commission base {fmtMoney(service.commissionBase, 'KES')} · order {service.orderId.slice(0, 8)}</p></div>)}</div>

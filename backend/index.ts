@@ -1,6 +1,6 @@
 import { router, json, error, db, ai, storage, currentContext, withRequestContext } from './runtime.ts';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, staffAppointmentMinutes, staffCommission } from './earnings.ts';
+import { calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayCalendarWeekRange, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, staffAppointmentMinutes, staffCommission } from './earnings.ts';
 import { hasSufficientPaystackPrincipalBalance, toPaystackMinorAmount, verifyPaystackSignature } from './paystack.ts';
 
 const DAY = 24 * 3600 * 1000;
@@ -1417,9 +1417,10 @@ export const handler = router({
     const date = String(query.date || '');
     const anchor = date ? new Date(`${date}T12:00:00+03:00`) : new Date();
     if (Number.isNaN(anchor.getTime())) return error('Choose a valid date', 400);
-    const range = String(query.period || '') === 'last-week'
+    const period = String(query.period || 'current');
+    const range = period === 'last-week'
       ? mostRecentSaturdayThroughFridayRange(anchor)
-      : currentSaturdayThroughFridayRange(anchor);
+      : period === 'this-week' ? currentSaturdayCalendarWeekRange(anchor) : currentSaturdayThroughFridayRange(anchor);
     const rangeTo = Math.min(range.to, Date.now() + 1);
     const payrollContext = context.role === 'owner' ? { ...context, branchId: undefined } : context;
     const data = await loadStaffEarningsData(payrollContext);
@@ -1576,9 +1577,10 @@ export const handler = router({
     if (!context) return error('Please log in.', 401);
     const payrollContext = context.role === 'owner' ? { ...context, branchId: undefined } : context;
     const data = await loadStaffEarningsData(payrollContext);
-    const range = String(query.period || 'current') === 'last-week'
+    const period = String(query.period || 'current');
+    const range = period === 'last-week'
       ? mostRecentSaturdayThroughFridayRange()
-      : currentSaturdayThroughFridayRange();
+      : period === 'this-week' ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
     const orderLines = calculateUnpaidStaffEarnings(data.orders, data.payoutItems, data.appointments, range.from, range.to, data.payrollItems)
       .filter(line => line.currency === 'KES');
     const appointmentLines = data.staff.flatMap(member => completedAppointmentStaffEarnings(
@@ -1727,8 +1729,9 @@ export const handler = router({
     if (!requestedIds.length) return error('Select at least one staff member for payroll.', 400);
     if (requestedIds.length > 100) return error('Paystack bulk transfers support up to 100 recipients per batch.', 400);
     const period = String(body?.period || 'current');
-    if (period !== 'current' && period !== 'last-week') return error('Choose a valid payroll period.', 400);
-    const { from, to } = period === 'last-week' ? mostRecentSaturdayThroughFridayRange() : currentSaturdayThroughFridayRange();
+    if (period !== 'current' && period !== 'last-week' && period !== 'this-week') return error('Choose a valid payroll period.', 400);
+    const { from, to } = period === 'last-week' ? mostRecentSaturdayThroughFridayRange()
+      : period === 'this-week' ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
     const [{ items: staffRows }, { items: orders }, { items: payoutItems }, { items: appointments }, { items: payrollItems }] = await Promise.all([
       db.list('staff', { limit: 2000 }), db.list('orders', { limit: 5000 }), db.list('payout_items', { limit: 10000 }),
       db.list('appointments', { limit: 5000 }), db.list('payroll_items', { limit: 5000 }),
