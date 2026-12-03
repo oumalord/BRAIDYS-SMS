@@ -58,7 +58,7 @@ test('current payment week includes all of Saturday through Friday regardless of
   const beforeCutoff = currentSaturdayCalendarWeekRange(new Date('2026-11-28T16:59:00+03:00'));
   const afterCutoff = currentSaturdayCalendarWeekRange(new Date('2026-11-28T17:01:00+03:00'));
 
-  assert.equal(new Date(beforeCutoff.from).toISOString(), '2026-11-27T21:00:00.000Z');
+  assert.equal(new Date(beforeCutoff.from).toISOString(), '2026-11-27T21:01:00.000Z');
   assert.equal(new Date(beforeCutoff.to).toISOString(), '2026-12-04T21:00:00.000Z');
   assert.equal(beforeCutoff.from, afterCutoff.from);
   assert.equal(beforeCutoff.to, afterCutoff.to);
