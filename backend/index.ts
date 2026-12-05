@@ -1023,7 +1023,7 @@ export const handler = router({
       .filter(item => item.staffId && item.checkInAt && !item.checkOutAt)
       .map(item => [String(item.staffId), item]));
     const { items: appointments } = await db.list('appointments', { limit: 3000 });
-    const clientAssignments = new Map<string, any[]>();
+    const clientAssignments = new Map<string, any>();
     for (const appointment of appointments as any[]) {
       if (appointment.deletedAt || appointment.date !== date || ['cancelled', 'no-show'].includes(appointment.status)
         || (context.branchId && appointment.branchId && appointment.branchId !== context.branchId)) continue;
@@ -1117,7 +1117,6 @@ export const handler = router({
 
     const { items: staffRows } = await db.list('staff', { limit: 5000 });
     const staffById = new Map((staffRows as any[]).filter(member => !member.deletedAt && member.employmentStatus !== 'laid-off').map(member => [String(member.id), member]));
-    const productById = new Map((await db.list('products', { limit: 5000 })).items.map((p: any) => [p.id, p]));
     const appointmentBranchId = String(appointment?.branchId || context.branchId || '');
     const normalizedItems: any[] = [];
     const subtotalByCurrency: Record<string, number> = { KES: 0, USD: 0 };
@@ -1285,54 +1284,516 @@ export const handler = router({
     await audit('updated completion', 'order', updated, context.name);
     return json({ item: updated });
   }],
-  'GET /api/expenses': [async ({ query }) => {
+  'GET /api/expenses': [async () => {
     const context = currentContext();
-    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
-    const requestedBranchId = String(query.branchId || '').trim();
-    const branchId = context?.role === 'admin' ? (context.branchId || requestedBranchId) : requestedBranchId;
     const { items } = await db.list('expenses', { limit: 5000 });
-    return json({ items: (items as any[]).filter(item => !item.deletedAt
-      && contextIncludesRecord(item, context)
-      && (!branchId || !item.branchId || item.branchId === branchId))
-      .sort((first, second) => String(second.date || '').localeCompare(String(first.date || ''))) });
+    return json({ items: (items as any[]).filter(item => !item.deletedAt && (context?.role === 'admin' || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
   }],
   'POST /api/expenses': [async ({ body }) => {
     const context = currentContext();
-    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
-    const category = String(body?.category || 'Other').trim();
-    const note = String(body?.note || '').trim();
+    if (!context) return error('Please log in.', 401);
+    const description = String(body?.description || '').trim();
     const amount = Number(body?.amount || 0);
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.date || '')) ? String(body.date) : nairobiDateString();
-    if (!category || !Number.isFinite(amount) || amount <= 0) return error('Category and a positive amount are required', 400);
-    const requestedBranchId = String(body?.branchId || '').trim();
-    const branchId = context.role === 'admin' ? (context.branchId || requestedBranchId) : requestedBranchId;
+    if (!description || !Number.isFinite(amount) || amount <= 0) return error('Description and a positive amount are required', 400);
     const id = `expense-${randomBytes(8).toString('hex')}`;
-    const item = { id, tenantId: context.tenantId, branchId: branchId || '', category, note, description: note || category, amount, date, createdAt: Date.now() };
+    const item = { id, tenantId: context.tenantId, branchId: context.branchId || '', description, category: body?.category || 'General', amount, date: body?.date || nairobiDateString(), createdAt: Date.now() };
     await db.add('expenses', [item]);
-    await audit('created', 'expense', { id, category, amount, date, branchId }, context.name);
     return json({ item });
   }],
-  'DELETE /api/expenses/:id': [async ({ params }) => {
+  'GET /api/payouts': [async () => {
     const context = currentContext();
-    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
-    const id = String(params.id || '').trim();
-    const [expense] = await db.get('expenses', [id]);
-    if (!expense || expense.deletedAt || !contextIncludesRecord(expense, context)) return error('Expense not found', 404);
-    if (context.role === 'admin' && context.branchId && expense.branchId && expense.branchId !== context.branchId) return error('This expense belongs to another branch', 403);
-    await db.update('expenses', [{ id, record: { ...expense, deletedAt: Date.now(), deletedBy: context.name } }]);
-    await audit('deleted', 'expense', { id, category: expense.category, amount: expense.amount, date: expense.date }, context.name);
+    const { items } = await db.list('payouts', { limit: 5000 });
+    return json({ items: (items as any[]).filter(item => !item.deletedAt && (context?.role === 'admin' || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
+  }],
+  'GET /api/pos-drafts': [async ({ query }) => {
+    const context = currentContext();
+    const appointmentId = String(query.appointmentId || '').trim();
+    const { items } = await db.list('pos_drafts', { limit: 5000 });
+    const item = (items as any[]).find(draft => !draft.deletedAt && (!appointmentId || String(draft.appointmentId || '') === appointmentId) && (context?.role === 'admin' || !context?.branchId || !draft.branchId || draft.branchId === context.branchId));
+    return json({ item: item || null });
+  }],
+  'POST /api/pos-drafts': [async ({ body }) => {
+    const context = currentContext();
+    if (!context) return error('Please log in.', 401);
+    const appointmentId = String(body?.appointmentId || '').trim();
+    const { items } = await db.list('pos_drafts', { limit: 5000 });
+    const existing = (items as any[]).find(draft => !draft.deletedAt && String(draft.appointmentId || '') === appointmentId);
+    const item = { ...(existing || {}), id: existing?.id || `draft-${randomBytes(8).toString('hex')}`, tenantId: context.tenantId, branchId: context.branchId || '', appointmentId, cart: Array.isArray(body?.cart) ? body.cart : [], customerId: body?.customerId || null, discountPct: body?.discountPct || 0, promoCode: body?.promoCode || '', redeemPoints: body?.redeemPoints || 0, paymentMethod: body?.paymentMethod || 'Cash', updatedAt: Date.now(), createdAt: existing?.createdAt || Date.now() };
+    if (existing) await db.update('pos_drafts', [{ id: existing.id, record: item }]); else await db.add('pos_drafts', [item]);
+    return json({ item });
+  }],
+  'DELETE /api/pos-drafts': [async ({ query }) => {
+    const appointmentId = String(query.appointmentId || '').trim();
+    const { items } = await db.list('pos_drafts', { limit: 5000 });
+    const matches = (items as any[]).filter(draft => !draft.deletedAt && (!appointmentId || String(draft.appointmentId || '') === appointmentId));
+    for (const draft of matches) await db.update('pos_drafts', [{ id: draft.id, record: { ...draft, deletedAt: Date.now() } }]);
     return json({ ok: true });
+  }],
+  'POST /api/mpesa/stkpush': [async ({ body }) => {
+    const context = currentContext();
+    if (!context || !['owner', 'admin', 'manager', 'receptionist', 'barber', 'customer'].includes(context.role)) return error('Please log in to start a payment', 401);
+    const phone = String(body?.phone || '').replace(/\s+/g, '');
+    if (!/^(?:\+254|0)(?:7\d{8}|1\d{8})$/.test(phone)) return error('Enter a valid Kenyan M-Pesa phone number', 400);
+    const amountKES = Math.round(Number(body?.amountKES));
+    if (!Number.isSafeInteger(amountKES) || amountKES <= 0) return error('A positive payment amount is required', 400);
+    const consumerKey = process.env.MPESA_CONSUMER_KEY;
+    const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
+    const shortcode = process.env.MPESA_SHORTCODE;
+    const passkey = process.env.MPESA_PASSKEY;
+    const callbackUrl = process.env.MPESA_CALLBACK_URL;
+    if (!consumerKey || !consumerSecret || !shortcode || !passkey || !callbackUrl) return error('M-Pesa is not configured. Add the Daraja credentials and public callback URL to the backend environment.', 503);
+    const transactionId = `mpesa-${randomBytes(12).toString('hex')}`;
+    const transaction = {
+      id: transactionId, tenantId: context.tenantId, branchId: context.branchId || '',
+      initiatedByAccountId: context.accountId, phone, amountKES, purpose: String(body?.purpose || 'payment'),
+      referenceId: String(body?.referenceId || ''), status: 'pending', mpesaReceiptNumber: null, createdAt: Date.now(), completedAt: null,
+    };
+    await db.add('mpesa_transactions', [transaction]);
+    const baseUrl = process.env.MPESA_ENVIRONMENT === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
+    try {
+      const tokenResponse = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
+        headers: { Authorization: `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString('base64')}` }, signal: AbortSignal.timeout(10000),
+      });
+      const tokenBody: any = await tokenResponse.json();
+      if (!tokenResponse.ok || !tokenBody.access_token) throw new Error('Could not authenticate with Safaricom Daraja');
+      const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+      const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
+      const providerPhone = phone.replace(/^0/, '254').replace(/^\+/, '');
+      const pushResponse = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+        method: 'POST', headers: { Authorization: `Bearer ${tokenBody.access_token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          BusinessShortCode: shortcode, Password: password, Timestamp: timestamp, TransactionType: 'CustomerPayBillOnline',
+          Amount: amountKES, PartyA: providerPhone, PartyB: shortcode, PhoneNumber: providerPhone,
+          CallBackURL: callbackUrl, AccountReference: `SG-${transactionId.slice(-8)}`, TransactionDesc: transaction.purpose,
+        }), signal: AbortSignal.timeout(15000),
+      });
+      const result: any = await pushResponse.json().catch(() => ({}));
+      if (!pushResponse.ok || !result.CheckoutRequestID) throw new Error(result.errorMessage || result.ResponseDescription || 'Safaricom rejected the STK push');
+      const [stored] = await db.get('mpesa_transactions', [transactionId]);
+      await db.update('mpesa_transactions', [{ id: transactionId, record: { ...stored, checkoutRequestId: result.CheckoutRequestID, merchantRequestId: result.MerchantRequestID || null, providerResponse: result } }]);
+      await audit('created', 'mpesa_transaction', { id: transactionId, amountKES, purpose: transaction.purpose, referenceId: transaction.referenceId }, context.name);
+      return json({ id: transactionId, status: 'pending' });
+    } catch (cause) {
+      const [stored] = await db.get('mpesa_transactions', [transactionId]);
+      if (stored) await db.update('mpesa_transactions', [{ id: transactionId, record: { ...stored, status: 'failed', failureReason: cause instanceof Error ? cause.message : 'M-Pesa request failed', completedAt: Date.now() } }]);
+      return error(cause instanceof Error ? cause.message : 'M-Pesa request failed', 502);
+    }
+  }],
+  'GET /api/mpesa/status/:id': [async ({ params }) => {
+    const context = currentContext();
+    const [transaction] = await db.get('mpesa_transactions', [params.id]);
+    if (!transaction || transaction.deletedAt) return error('Transaction not found', 404);
+    if (!['owner', 'admin'].includes(context.role) && transaction.initiatedByAccountId !== context.accountId) return error('This payment belongs to another staff member', 403);
+    return json({ id: transaction.id, status: transaction.status, mpesaReceiptNumber: transaction.mpesaReceiptNumber || null, failureReason: transaction.failureReason || null, amountKES: transaction.amountKES, phone: transaction.phone });
+  }],
+  'POST /api/mpesa/callback': [async ({ body, headers, rawBody }) => {
+    const callback = body?.Body?.stkCallback;
+    if (!callback?.CheckoutRequestID) return json({ ok: true });
+    const callbackContext = { accountId: 'system-mpesa-callback', tenantId: '', salonName: '', role: 'admin', name: 'M-Pesa callback' };
+    return withRequestContext(callbackContext, async () => {
+      const { items } = await db.list('mpesa_transactions', { limit: 10000 });
+      const transaction = (items as any[]).find(item => !item.deletedAt && item.checkoutRequestId === callback.CheckoutRequestID);
+      if (!transaction || transaction.status !== 'pending') return json({ ok: true });
+      const metadata = Object.fromEntries((callback.CallbackMetadata?.Item || []).map((item: any) => [item.Name, item.Value]));
+      const succeeded = Number(callback.ResultCode) === 0;
+      const receipt = String(metadata.MpesaReceiptNumber || '');
+      const amountMatches = Number(metadata.Amount) === Number(transaction.amountKES);
+      const phoneMatches = normalizeCustomerPhone(metadata.PhoneNumber) === normalizeCustomerPhone(transaction.phone);
+      const validPayment = succeeded && Boolean(receipt) && amountMatches && phoneMatches;
+      await db.update('mpesa_transactions', [{ id: transaction.id, record: {
+        ...transaction, status: validPayment ? 'completed' : 'failed', mpesaReceiptNumber: validPayment ? receipt : null,
+        failureReason: validPayment ? null : succeeded ? 'Payment callback details did not match the request' : String(callback.ResultDesc || 'M-Pesa payment failed'),
+        completedAt: Date.now(), callbackResultCode: Number(callback.ResultCode),
+      } }]);
+      const [{ items: updatedItems }, [batch]] = await Promise.all([
+        db.list('payroll_items', { limit: 5000 }), db.get('payroll_batches', [transaction.batchId]),
+      ]);
+      const batchItems = (updatedItems as any[]).filter(record => record.provider === transaction.provider && record.batchId === transaction.batchId);
+      const terminal = batchItems.every(record => ['success', 'failed', 'reversed', 'review'].includes(record.status));
+      const hasSuccess = batchItems.some(record => record.status === 'success');
+      const failedCount = batchItems.filter(record => ['failed', 'reversed', 'review'].includes(record.status)).length;
+      const batchStatus = batchItems.every(record => record.status === 'success') ? 'success' : terminal ? (hasSuccess ? 'partial' : 'failed') : (hasSuccess || failedCount ? 'partial' : 'pending');
+      if (batch) await db.update('payroll_batches', [{ id: batch.id, record: { ...batch, status: batchStatus, sentCount: batchItems.filter(record => record.status === 'success').length, failedCount, updatedAt: Date.now() } }]);
+      return json({ received: true });
+    });
+  }],
+
+  'GET /api/payroll/staff': [async ({ query }) => {
+    const context = currentContext();
+    if (!context) return error('Please log in.', 401);
+    const requestedBranchId = String(query.branchId || '').trim();
+    const payrollContext = context.role === 'owner'
+      ? { ...context, branchId: requestedBranchId || undefined }
+      : context;
+    const data = await loadStaffEarningsData(payrollContext);
+    const period = String(query.period || 'current');
+    const range = period === 'last-week'
+      ? mostRecentSaturdayThroughFridayRange()
+      : period === 'this-week' ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
+    const orderLines = calculateUnpaidStaffEarnings(data.orders, data.payoutItems, data.appointments, range.from, range.to, data.payrollItems)
+      .filter(line => line.currency === 'KES');
+    const appointmentLines = data.staff.flatMap(member => completedAppointmentStaffEarnings(
+      data.appointments, data.orders, String(member.id), range.from, range.to, data.payoutItems, data.payrollItems,
+    )).filter(line => line.currency === 'KES');
+    const lines = [...orderLines, ...appointmentLines];
+    const items = data.staff.map(member => {
+      const staffLines = lines.filter(line => line.staffId === String(member.id));
+      return {
+        ...member,
+        commissionEarnedWeek: staffLines.filter(line => line.role === 'commission').reduce((sum, line) => sum + Number(line.amount || 0), 0),
+        assistantEarnedWeek: staffLines.filter(line => line.role === 'assistant').reduce((sum, line) => sum + Number(line.amount || 0), 0),
+      };
+    });
+    return json({ items, period: { from: range.from, to: range.to } });
+  }],
+  'GET /api/analytics/rebooking': [async () => {
+    const context = currentContext();
+    if (!context) return error('Please log in.', 401);
+    const { items: appointments } = await db.list('appointments', { limit: 10000 });
+    const items = (appointments as any[]).filter(item => !item.deletedAt && item.status === 'completed' && (context.role === 'admin' || !context.branchId || item.branchId === context.branchId)).map(item => ({ id: item.id, customerId: item.customerId || null, customerName: item.customerName || 'Customer', lastAppointmentDate: item.date, lastServiceName: item.serviceName || 'Service', daysSinceCompleted: Math.max(0, Math.floor((Date.now() - new Date(`${item.date}T00:00:00+03:00`).getTime()) / DAY)), isRebooked: false })).slice(0, 500);
+    return json({ items });
+  }],
+
+  'POST /api/earnings/delete': [async ({ body }) => {
+    const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can delete staff earnings', 403);
+    const from = Number(body?.from);
+    const to = Number(body?.to);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from) return error('Choose a valid earnings date range', 400);
+    const [{ items: orders }, { items: payoutItems }] = await Promise.all([
+      db.list('orders', { limit: 5000 }),
+      db.list('payout_items', { limit: 10000 }),
+    ]);
+    const orderDates = new Map((orders as any[]).filter(order => !order.deletedAt && Number(order.createdAt) >= from && Number(order.createdAt) < to).map(order => [String(order.id), Number(order.createdAt)]));
+    const now = Date.now();
+    const matching = (payoutItems as any[]).filter(item => !item.deletedAt && orderDates.has(String(item.orderId)));
+    if (!matching.length) return error('No paid staff earnings were found in that date range', 404);
+    await db.update('payout_items', matching.map(item => ({ id: item.id, record: { ...item, deletedAt: now, deletedBy: context.name, deletionReason: 'Owner cleared paid staff earnings' } })));
+    const totalKES = matching.filter(item => item.currency === 'KES').reduce((sum, item) => sum + Number(item.commission || 0), 0);
+    await audit('deleted paid staff earnings', 'payout_items', { from, to, itemCount: matching.length, totalKES }, context.name);
+    return json({ deleted: matching.length, totalKES, from, to });
+  }],
+  'POST /api/payouts': [async () => {
+    requireOwner();
+    return error('Internal paid markers are disabled. Earnings are marked paid only after a verified payment transfer.', 410);
+  }],
+  'POST /api/payroll/send': [async ({ body }) => {
+    const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can send payroll', 403);
+    const recipients = Array.isArray(body?.recipients) ? body.recipients : [];
+    if (!recipients.length) return error('Add at least one employee to payroll', 400);
+    const initiator = process.env.MPESA_B2C_INITIATOR_NAME;
+    const securityCredential = process.env.MPESA_B2C_SECURITY_CREDENTIAL;
+    const shortcode = process.env.MPESA_B2C_SHORTCODE;
+    const timeoutUrl = process.env.MPESA_B2C_QUEUE_TIMEOUT_URL;
+    const resultUrl = process.env.MPESA_B2C_RESULT_URL;
+    if (!initiator || !securityCredential || !shortcode || !timeoutUrl || !resultUrl) return error('M-Pesa B2C payroll is not configured. Add the B2C credentials and callback URLs to the backend environment.', 503);
+    const cleanRecipients = recipients.map((recipient: any) => ({ staffId: String(recipient.staffId || ''), amountKES: Math.round(Number(recipient.amountKES) || 0), phone: String(recipient.phone || '').replace(/\s+/g, '').replace(/^\+/, '').replace(/^0/, '254') })).filter((recipient: any) => recipient.staffId && recipient.amountKES > 0 && /^254[71]\d{8}$/.test(recipient.phone));
+    if (cleanRecipients.length !== recipients.length) return error('Every payroll recipient needs a valid Kenyan phone number and amount.', 400);
+    const now = Date.now();
+    const [batchId] = await db.add('payroll_batches', [{ status: 'submitting', totalKES: cleanRecipients.reduce((sum: number, recipient: any) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, createdAt: now }]);
+    const baseUrl = process.env.MPESA_ENVIRONMENT === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
+    try {
+      const tokenResponse = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, { headers: { Authorization: `Basic ${Buffer.from(`${process.env.MPESA_CONSUMER_KEY}:${process.env.MPESA_CONSUMER_SECRET}`).toString('base64')}` } });
+      const tokenBody: any = await tokenResponse.json();
+      if (!tokenResponse.ok || !tokenBody.access_token) throw new Error(tokenBody.errorMessage || 'Could not authenticate with Safaricom');
+      const results: any[] = [];
+      for (const recipient of cleanRecipients) {
+        const response = await fetch(`${baseUrl}/mpesa/b2c/v1/paymentrequest`, { method: 'POST', headers: { Authorization: `Bearer ${tokenBody.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ InitiatorName: initiator, SecurityCredential: securityCredential, CommandID: process.env.MPESA_B2C_COMMAND_ID || 'BusinessPayment', Amount: recipient.amountKES, PartyA: shortcode, PartyB: recipient.phone, Remarks: `BRAIDY SALON payroll ${batchId}`, QueueTimeOutURL: timeoutUrl, ResultURL: resultUrl, Occasion: 'Payroll' }) });
+        const bodyResult: any = await response.json();
+        const [itemId] = await db.add('payroll_items', [{ batchId, ...recipient, status: response.ok ? 'submitted' : 'failed', conversationId: bodyResult.ConversationID || null, response: bodyResult, createdAt: now }]);
+        results.push({ id: itemId, staffId: recipient.staffId, status: response.ok ? 'submitted' : 'failed', response: bodyResult });
+      }
+      const failedCount = results.filter(result => result.status === 'failed').length;
+      await db.update('payroll_batches', [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: null, provider: 'paystack', status: failedCount ? 'partial' : 'submitted', totalKES: cleanRecipients.reduce((sum: number, recipient: any) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, sentCount: results.length - failedCount, failedCount, createdAt: now } }]);
+      await audit('submitted', 'payroll_batch', { id: batchId, employeeCount: cleanRecipients.length, failedCount }, 'owner');
+      return json({ id: batchId, totalKES: cleanRecipients.reduce((sum: number, recipient: any) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, sentCount: results.length - failedCount, failedCount, status: failedCount ? 'failed' : 'submitted' });
+    } catch (cause) {
+      await db.update('payroll_batches', [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: null, provider: 'paystack', status: 'failed', totalKES: cleanRecipients.reduce((sum: number, recipient: any) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, failedCount: cleanRecipients.length, createdAt: now, error: cause instanceof Error ? cause.message : 'Payroll failed' } }]);
+      return error(cause instanceof Error ? cause.message : 'Payroll transfer failed', 502);
+    }
+  }],
+  'POST /api/payroll/result': [async ({ body }) => { await db.add('payroll_callbacks', [{ type: 'result', body, createdAt: Date.now() }]); return json({ ResultCode: 0, ResultDesc: 'Accepted' }); }],
+  'POST /api/payroll/timeout': [async ({ body }) => { await db.add('payroll_callbacks', [{ type: 'timeout', body, createdAt: Date.now() }]); return json({ ResultCode: 0, ResultDesc: 'Accepted' }); }],
+
+  'GET /api/payroll/paystack/status': [async () => {
+    const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can configure payroll transfers', 403);
+    const multiplier = Number(process.env.PAYSTACK_TRANSFER_AMOUNT_MULTIPLIER || 100);
+    const validMultiplier = Number.isSafeInteger(multiplier) && multiplier > 0;
+    const secretKey = String(process.env.PAYSTACK_SECRET_KEY || '');
+    return json({ configured: secretKey.startsWith('sk_live_') && validMultiplier, canSend: context.role === 'owner', currency: 'KES', amountMultiplier: validMultiplier ? multiplier : null, webhookPath: '/api/paystack/webhook' });
+  }],
+  'GET /api/payroll/paystack/batches': [async () => {
+    const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can view Paystack payroll history', 403);
+    const [{ items: batches }, { items: payrollItems }] = await Promise.all([db.list('payroll_batches', { limit: 500 }), db.list('payroll_items', { limit: 5000 })]);
+    const visibleBatches = (batches as any[]).filter(batch => batch.provider === 'paystack' && batch.tenantId === context.tenantId && (context.role === 'owner' || !context.branchId || batch.branchId === context.branchId));
+    visibleBatches.sort((first, second) => Number(second.createdAt || 0) - Number(first.createdAt || 0));
+    return json({ items: visibleBatches.slice(0, 20).map(batch => ({
+      id: batch.id, status: batch.status, totalKES: batch.totalKES, employeeCount: batch.employeeCount,
+      sentCount: batch.sentCount || 0, failedCount: batch.failedCount || 0, createdAt: batch.createdAt,
+      transfers: (payrollItems as any[]).filter(item => item.provider === 'paystack' && item.batchId === batch.id && item.tenantId === context.tenantId)
+        .map(item => ({ staffId: item.staffId, staffName: item.staffName, amountKES: item.amountKES, status: item.status, reference: item.reference, failureReason: item.failureReason || item.error || item.webhookIssue || '' })),
+    })) });
+  }],
+  'POST /api/payroll/paystack/recipients/sync': [async () => {
+    const context = currentContext();
+    if (!context || context.role !== 'owner') return error('Only the salon owner can sync Paystack recipients', 403);
+    if (!String(process.env.PAYSTACK_SECRET_KEY || '').startsWith('sk_live_')) return error('Recipient setup requires a live PAYSTACK_SECRET_KEY in the backend environment.', 503);
+    const [{ items: staffRows }, { items: accounts }] = await Promise.all([
+      db.list('staff', { limit: 5000 }), db.list('accounts', { limit: 5000 }),
+    ]);
+    const accountByStaffId = new Map((accounts as any[]).filter(account => account.staffId).map(account => [String(account.staffId), account]));
+    const members = (staffRows as any[]).filter(member => member.tenantId === context.tenantId
+      && isPaystackRecipientEligible(member, accountByStaffId.get(String(member.id))?.role));
+    let createdCount = 0;
+    let existingCount = 0;
+    let recipientResult: Awaited<ReturnType<typeof createPaystackStaffRecipients>>;
+    try { recipientResult = await createPaystackStaffRecipients(members); }
+    catch (cause) { return error(cause instanceof Error ? cause.message : 'Paystack recipient setup failed.', 502); }
+    const failureByStaffId = new Map<string, string>(recipientResult.failures.map(failure => [String(failure.member.id), failure.error]));
+    const failures: { name: string; error: string }[] = [];
+    const updates: any[] = [];
+    for (const member of members) {
+      const paystackRecipientCode = recipientResult.recipientCodesByPhone.get(normalizeCustomerPhone(member.phone));
+      if (!paystackRecipientCode) {
+        failures.push({ name: String(member.name || 'Unknown staff member'), error: failureByStaffId.get(String(member.id)) || 'Paystack did not return a valid recipient code.' });
+        continue;
+      }
+      if (member.paystackRecipientMode === 'live' && member.paystackRecipientCode === paystackRecipientCode) existingCount += 1;
+      else createdCount += 1;
+      updates.push({ id: member.id, record: { ...member, paystackRecipientCode, paystackRecipientMode: 'live' } });
+    }
+    if (updates.length) await db.update('staff', updates);
+    return json({ eligibleCount: members.length, createdCount, existingCount, failedCount: failures.length, failures });
+  }],
+  'POST /api/payroll/paystack/send': [async ({ body }) => {
+    const context = currentContext();
+    if (!context || context.role !== 'owner') return error('Only the salon owner can send Paystack payroll', 403);
+    if (!String(process.env.PAYSTACK_SECRET_KEY || '').startsWith('sk_live_')) return error('Paystack payroll requires a live PAYSTACK_SECRET_KEY in the backend environment.', 503);
+    const multiplier = Number(process.env.PAYSTACK_TRANSFER_AMOUNT_MULTIPLIER || 100);
+    if (!Number.isSafeInteger(multiplier) || multiplier <= 0) return error('PAYSTACK_TRANSFER_AMOUNT_MULTIPLIER must be a positive integer.', 503);
+    const requestedIds = Array.isArray(body?.staffIds) ? Array.from(new Set(body.staffIds.map((id: unknown) => String(id || '').trim()).filter(Boolean))) : [];
+    if (!requestedIds.length) return error('Select at least one staff member for payroll.', 400);
+    if (requestedIds.length > 100) return error('Paystack bulk transfers support up to 100 recipients per batch.', 400);
+    const period = String(body?.period || 'current');
+    if (period !== 'current' && period !== 'last-week' && period !== 'this-week') return error('Choose a valid payroll period.', 400);
+    const { from, to } = period === 'last-week' ? mostRecentSaturdayThroughFridayRange()
+      : period === 'this-week' ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
+    const [{ items: staffRows }, { items: orders }, { items: payoutItems }, { items: appointments }, { items: payrollItems }] = await Promise.all([
+      db.list('staff', { limit: 2000 }), db.list('orders', { limit: 5000 }), db.list('payout_items', { limit: 10000 }),
+      db.list('appointments', { limit: 5000 }), db.list('payroll_items', { limit: 5000 }),
+    ]);
+    const requestedBranchId = String(body?.branchId || '').trim();
+    const payrollContext = context.role === 'owner' ? { ...context, branchId: requestedBranchId || undefined } : context;
+    const members = (staffRows as any[]).filter(member => !member.deletedAt && member.employmentStatus !== 'laid-off' && contextIncludesRecord(member, context)
+      && (!payrollContext.branchId || member.branchId === payrollContext.branchId) && requestedIds.includes(String(member.id)));
+    if (!members.length) return error('No active staff records are available for this payroll batch.', 400);
+    if (members.length !== requestedIds.length) return error('One or more selected staff members are not available in this salon or branch.', 400);
+
+    const staffById = new Map(members.map(member => [String(member.id), member]));
+    const earningsByStaffId = new Map<string, any[]>();
+    const lockedItemKeys = new Set<string>();
+    const tenantAppointments = (appointments as any[]).filter(item => contextIncludesRecord(item, context));
+    const tenantOrders = (orders as any[]).filter(item => contextIncludesRecord(item, context));
+    const tenantPayoutItems = (payoutItems as any[]).filter(item => contextIncludesRecord(item, context));
+    const tenantPayrollItems = (payrollItems as any[]).filter(item => contextIncludesRecord(item, context));
+    const scopedBranchOrders = branchScopedPayrollOrders(tenantOrders, tenantAppointments, staffById, payrollContext);
+    const branchPayoutItems = branchScopedPayrollPayoutItems(tenantPayoutItems, payrollContext);
+    const orderEarnings = calculateUnpaidStaffEarnings(scopedBranchOrders, branchPayoutItems, tenantAppointments, from, to, tenantPayrollItems);
+    const appointmentEarnings = members.flatMap(member => completedAppointmentStaffEarnings(
+      tenantAppointments, scopedBranchOrders, String(member.id), from, to, branchPayoutItems, tenantPayrollItems,
+    ));
+    const earnings = [...orderEarnings, ...appointmentEarnings]
+      .filter(line => staffById.has(line.staffId) && line.currency === 'KES');
+    for (const earning of earnings) {
+      const lines = earningsByStaffId.get(earning.staffId) || [];
+      lines.push(earning);
+      earningsByStaffId.set(earning.staffId, lines);
+    }
+    const pendingStatuses = new Set(['submitting', 'pending', 'unknown', 'review']);
+    for (const item of tenantPayrollItems) {
+      if (item.provider !== 'paystack' || !pendingStatuses.has(item.status)) continue;
+      for (const itemKey of Array.isArray(item.itemKeys) ? item.itemKeys : []) lockedItemKeys.add(String(itemKey));
+    }
+    const transfers: any[] = [];
+    for (const member of members) {
+      const lines = earningsByStaffId.get(String(member.id)) || [];
+      const amountKES = Math.round(lines.reduce((sum, line) => sum + Number(line.amount || 0), 0));
+      if (!lines.length || amountKES <= 0) continue;
+      if (lines.some(line => lockedItemKeys.has(String(line.itemKey)))) return error(`A transfer for ${member.name}'s payroll is already pending. Check transfer status before retrying.`, 409);
+      const expectedAmountKES = Number(body?.expectedAmountsKES?.[member.id]);
+      if (!Number.isSafeInteger(expectedAmountKES) || expectedAmountKES !== amountKES) return error(`Unpaid earnings changed for ${member.name}. Refresh payroll and confirm the updated total.`, 409);
+      const amount = toPaystackMinorAmount(amountKES, multiplier);
+      if (!amount) return error(`Could not calculate a valid payment amount for ${member.name}.`, 400);
+      transfers.push({ member, lines, amountKES, amount, reference: randomBytes(16).toString('hex') });
+    }
+    if (!transfers.length) return error('No active staff have non-zero unpaid KES earnings for this payroll period.', 409);
+    const missingRecipient = transfers.find(({ member }) => member.paystackRecipientMode !== 'live'
+      || !/^RCP_[A-Za-z0-9]+$/.test(String(member.paystackRecipientCode)));
+    if (missingRecipient) return error(`Sync Paystack recipients before sending. ${missingRecipient.member.name} does not have a live recipient code.`, 409);
+    if (new Set(transfers.map(transfer => transfer.member.paystackRecipientCode)).size !== transfers.length) return error('Each staff member must have a unique Paystack recipient code.', 400);
+    const invalidTransfer = transfers.find(transfer => {
+      const { member, amountKES, amount, reference } = transfer;
+      const phone = normalizeCustomerPhone(member.phone);
+      return !Number.isSafeInteger(amountKES) || amountKES <= 0
+        || !Number.isSafeInteger(amount) || amount <= 0
+        || !/^254[71]\d{8}$/.test(phone)
+        || member.paystackRecipientMode !== 'live'
+        || !/^RCP_[A-Za-z0-9]+$/.test(String(member.paystackRecipientCode || ''))
+        || !/^[a-z0-9_-]{16,50}$/.test(String(reference || ''));
+    });
+    if (invalidTransfer) return error(`Payroll entry for ${invalidTransfer.member.name} failed local Paystack validation. Sync recipients and refresh payroll; no payment was sent.`, 400);
+    const paystackTransfers = transfers.map(transfer => ({
+     
+      amount: transfer.amount,
+      recipient: String(transfer.member.paystackRecipientCode),
+      reference: transfer.reference,
+      reason: `BRAIDY SALON payroll ${randomBytes(8).toString('hex')}`,
+    }));
+
+    const totalKES = transfers.reduce((sum, transfer) => sum + transfer.amountKES, 0);
+    let balanceBody: any;
+    try {
+      const balanceResponse = await fetch('https://api.paystack.co/balance', {
+        headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      balanceBody = await balanceResponse.json().catch(() => ({}));
+      if (!balanceResponse.ok || !balanceBody.status) return error('Could not verify Paystack KES balance. No payroll was submitted.', 502);
+    } catch {
+      return error('Could not verify Paystack KES balance. No payroll was submitted.', 502);
+    }
+    const balances = Array.isArray(balanceBody.data) ? balanceBody.data : [balanceBody.data];
+    const availableBalanceMinor = Number(balances.find((balance: any) => String(balance?.currency || '').toUpperCase() === 'KES')?.balance);
+    if (!hasSufficientPaystackPrincipalBalance(availableBalanceMinor, paystackTransfers.map(transfer => transfer.amount))) {
+      return error(`Insufficient Paystack KES balance for the KES ${totalKES.toLocaleString('en-KE')} payroll principal, before transfer fees. Add funds and refresh payroll; no transfer was submitted.`, 409);
+    }
+
+    const now = Date.now();
+    const [batchId] = await db.add('payroll_batches', [{ tenantId: context.tenantId, branchId: payrollContext.branchId || null, provider: 'paystack', status: 'submitting', totalKES, employeeCount: transfers.length, createdAt: now }]);
+    const payrollRecords = transfers.map(transfer => ({
+      tenantId: context.tenantId, branchId: payrollContext.branchId || transfer.member.branchId || null, provider: 'paystack', batchId,
+      staffId: transfer.member.id, staffName: transfer.member.name, recipientCode: transfer.member.paystackRecipientCode,
+      amountKES: transfer.amountKES, amount: transfer.amount, currency: 'KES', reference: transfer.reference,
+      itemKeys: transfer.lines.map((line: any) => String(line.itemKey)), earningLines: transfer.lines,
+      status: 'submitting', createdAt: now,
+    }));
+    const itemIds = await db.add('payroll_items', payrollRecords);
+    try {
+      const response = await fetch('https://api.paystack.co/transfer/bulk', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: 'balance', currency: 'KES', transfers: paystackTransfers }),
+      });
+      const resultBody: any = await response.json().catch(() => ({}));
+      if (!response.ok || !resultBody.status) {
+        const providerMessage = String(resultBody.message || `Paystack rejected the batch (${response.status}).`);
+        const thirdPartyPayoutsDisabled = /cannot initiate third[ -]party payouts/i.test(providerMessage);
+        const providerErrors = Array.isArray(resultBody.data?.errors) ? resultBody.data.errors : [];
+        const providerErrorDetails = providerErrors.map((item: any) => String(item.message || item.error || '')).filter(Boolean);
+        const message = thirdPartyPayoutsDisabled
+          ? 'Paystack has not enabled third-party payouts for this account. No payroll was sent. Contact Paystack to enable transfers, then retry.'
+          : `Paystack rejected the batch (HTTP ${response.status}): ${providerMessage}${providerErrorDetails.length ? ` ${providerErrorDetails.join('; ')}` : ''}`;
+        const providerFailure = { status: response.status, message: providerMessage, errors: providerErrors };
+        await db.update('payroll_items', itemIds.map((id: string, index: number) => ({ id, record: { ...payrollRecords[index], id, status: 'failed', error: message, providerFailure } })));
+        await db.update('payroll_batches', [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: null, provider: 'paystack', status: 'failed', totalKES, employeeCount: transfers.length, failedCount: transfers.length, createdAt: now, error: message, providerFailure } }]);
+        return error(message, thirdPartyPayoutsDisabled ? 503 : 502);
+      }
+      const acceptedRows = Array.isArray(resultBody.data) ? resultBody.data : Array.isArray(resultBody.data?.success) ? resultBody.data.success : [];
+      const failedReferences = new Set((Array.isArray(resultBody.data?.errors) ? resultBody.data.errors : []).map((item: any) => String(item.reference || '')));
+      const [{ items: currentPayrollItems }] = await Promise.all([db.list('payroll_items', { limit: 5000 })]);
+      const currentItemById = new Map((currentPayrollItems as any[]).map(item => [String(item.id), item]));
+      const updatedItems = transfers.map((transfer, index) => {
+        const result = acceptedRows.find((item: any) => String(item.reference || '') === transfer.reference);
+        const currentItem: any = currentItemById.get(String(itemIds[index]));
+        const finalizedByWebhook = ['success', 'failed', 'reversed', 'review'].includes(currentItem?.status);
+        const omittedFromResponse = !result && !failedReferences.has(transfer.reference);
+        const status = finalizedByWebhook ? currentItem.status : failedReferences.has(transfer.reference) ? 'failed' : omittedFromResponse ? 'review' : 'pending';
+        return { id: itemIds[index], record: { ...payrollRecords[index], ...(currentItem || {}), id: itemIds[index], status, webhookIssue: omittedFromResponse ? 'Paystack omitted this reference from the bulk response. Verify it in the Paystack dashboard before retrying.' : currentItem?.webhookIssue, transferCode: result?.transfer_code || currentItem?.transferCode || null, responseStatus: result?.status || currentItem?.responseStatus || null } };
+      });
+      await db.update('payroll_items', updatedItems);
+      const successCount = updatedItems.filter(item => item.record.status === 'success').length;
+      const failedCount = updatedItems.filter(item => ['failed', 'reversed', 'review'].includes(item.record.status)).length;
+      const pendingCount = updatedItems.length - successCount - failedCount;
+      const batchStatus = successCount === updatedItems.length ? 'success' : successCount || failedCount ? 'partial' : 'pending';
+      await db.update('payroll_batches', [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: payrollContext.branchId || null, provider: 'paystack', status: batchStatus, totalKES, employeeCount: transfers.length, sentCount: successCount, pendingCount, failedCount, createdAt: now } }]);
+      await audit('submitted', 'paystack_payroll_batch', { id: batchId, totalKES, employeeCount: transfers.length, pendingCount, failedCount, successCount }, context.name);
+      return json({ id: batchId, totalKES, employeeCount: transfers.length, pendingCount, failedCount, successCount, status: batchStatus, message: 'Transfers are queued. Earnings will be marked paid only after Paystack confirms success.' });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Paystack transfer status is unknown.';
+      await db.update('payroll_items', itemIds.map((id: string, index: number) => ({ id, record: { ...payrollRecords[index], id, status: 'unknown', error: message } })));
+      await db.update('payroll_batches', [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: payrollContext.branchId || null, provider: 'paystack', status: 'unknown', totalKES, employeeCount: transfers.length, createdAt: now, error: message } }]);
+      return error('Paystack response was interrupted. Check the Paystack dashboard before retrying this batch.', 502);
+    }
+  }],
+  'POST /api/paystack/webhook': [async ({ body, headers, rawBody }) => {
+    const secret = process.env.PAYSTACK_SECRET_KEY || '';
+    const signatureHeader = headers['x-paystack-signature'];
+    const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
+    if (!secret) return error('Paystack webhook is not configured.', 503);
+    if (!verifyPaystackSignature(rawBody, signature, secret)) return error('Invalid Paystack webhook signature.', 401);
+    const event = String(body?.event || '');
+    if (!['transfer.success', 'transfer.failed', 'transfer.reversed'].includes(event)) return json({ received: true });
+    const transfer = body?.data || {};
+    const reference = String(transfer.reference || '');
+    if (!reference) return json({ received: true });
+
+    return withRequestContext({ accountId: 'paystack-webhook', tenantId: '', salonName: '', role: 'admin', name: 'Paystack webhook' }, async () => {
+      const [{ items: payrollItems }] = await Promise.all([db.list('payroll_items', { limit: 5000 })]);
+      const item: any = (payrollItems as any[]).find(record => record.provider === 'paystack' && record.reference === reference);
+      if (!item) return json({ received: true });
+      if (event === 'transfer.success') {
+        if (['success', 'reversed'].includes(item.status)) return json({ received: true });
+        const amountMatches = Number(transfer.amount) === Number(item.amount);
+        const currencyMatches = String(transfer.currency || '').toUpperCase() === 'KES';
+        const recipientMatches = !transfer.recipient?.recipient_code || transfer.recipient.recipient_code === item.recipientCode;
+        if (!amountMatches || !currencyMatches || !recipientMatches) {
+          await db.update('payroll_items', [{ id: item.id, record: { ...item, status: 'review', webhookIssue: 'Paystack transfer details did not match the submitted batch.', updatedAt: Date.now() } }]);
+          return json({ received: true });
+        }
+        const [{ items: existingPayouts }] = await Promise.all([db.list('payout_items', { limit: 10000 })]);
+        const activeKeys = new Set((existingPayouts as any[]).filter(record => !record.deletedAt).map(record => String(record.itemKey || '')));
+        const payoutRows = (Array.isArray(item.earningLines) ? item.earningLines : []).filter((line: any) => !activeKeys.has(String(line.itemKey || ''))).map((line: any) => ({
+          id: `paystack-${createHash('sha256').update(`${reference}:${line.itemKey}`).digest('hex')}`,
+          tenantId: item.tenantId, branchId: line.branchId || item.branchId || null, batchId: item.batchId, provider: 'paystack', reference,
+          itemKey: line.itemKey, orderId: line.orderId, staffId: line.staffId, serviceName: line.serviceName,
+          role: line.role === 'assistant' ? 'assistant' : 'commission', amount: line.amount, currency: line.currency, orderCreatedAt: line.createdAt, createdAt: Date.now(),
+        }));
+        if (payoutRows.length) await db.add('payout_items', payoutRows);
+        const payoutItemIds = payoutRows.map(row => row.id);
+        await db.update('payroll_items', [{ id: item.id, record: { ...item, status: 'success', transferCode: transfer.transfer_code || item.transferCode, paidAt: Date.now(), payoutItemIds } }]);
+      } else if (event === 'transfer.reversed' && item.status === 'success') {
+        const now = Date.now();
+        const payoutItemIds = new Set(Array.isArray(item.payoutItemIds) ? item.payoutItemIds : []);
+        const [{ items: existingPayouts }] = await Promise.all([db.list('payout_items', { limit: 10000 })]);
+        const reversals = (existingPayouts as any[]).filter(record => payoutItemIds.has(record.id) && !record.deletedAt)
+          .map(record => ({ id: record.id, record: { ...record, deletedAt: now, deletionReason: 'Paystack transfer reversed' } }));
+        if (reversals.length) await db.update('payout_items', reversals);
+        await db.update('payroll_items', [{ id: item.id, record: { ...item, status: 'reversed', reversedAt: now } }]);
+      } else if (event === 'transfer.failed' && !['success', 'reversed'].includes(item.status)) {
+        await db.update('payroll_items', [{ id: item.id, record: { ...item, status: 'failed', failureReason: transfer.reason || transfer.message || 'Paystack transfer failed.', updatedAt: Date.now() } }]);
+      }
+
+      const [{ items: updatedItems }, [batch]] = await Promise.all([
+        db.list('payroll_items', { limit: 5000 }), db.get('payroll_batches', [item.batchId]),
+      ]);
+      const batchItems = (updatedItems as any[]).filter(record => record.provider === item.provider && record.batchId === item.batchId);
+      const terminal = batchItems.every(record => ['success', 'failed', 'reversed', 'review'].includes(record.status));
+      const hasSuccess = batchItems.some(record => record.status === 'success');
+      const failedCount = batchItems.filter(record => ['failed', 'reversed', 'review'].includes(record.status)).length;
+      const batchStatus = batchItems.every(record => record.status === 'success') ? 'success' : terminal ? (hasSuccess ? 'partial' : 'failed') : (hasSuccess || failedCount ? 'partial' : 'pending');
+      if (batch) await db.update('payroll_batches', [{ id: batch.id, record: { ...batch, status: batchStatus, sentCount: batchItems.filter(record => record.status === 'success').length, failedCount, updatedAt: Date.now() } }]);
+      return json({ received: true });
+    });
   }],
 
   'GET /api/dashboard': [async ({ query }) => {
-    const context = currentContext();
     const requestedDate = String(query.date || '').trim();
     const selectedDay = requestedDate ? nairobiDayRange(requestedDate) : null;
     if (requestedDate && !selectedDay) return error('Choose a valid finance date', 400);
-    if (selectedDay && (!context || !['owner', 'admin'].includes(context.role))) return error('Only the owner or admin can view daily finance summaries', 403);
-    const requestedBranchId = String(query.branchId || '').trim();
-    const branchId = context?.role === 'admin' ? (context.branchId || requestedBranchId) : requestedBranchId;
-
+    if (selectedDay && currentContext()?.role !== 'owner') return error('Only the owner can view daily finance summaries', 403);
     const range = selectedDay ? 'day' : query.range || 'today';
     const now = Date.now();
     let cutoff = 0;
@@ -1357,15 +1818,7 @@ export const handler = router({
       db.count('customers'),
     ]);
     const orders = ordersResult.items;
-    const expensesAll = (expensesResult.items as any[]).filter(expense => {
-      if (expense.deletedAt) return false;
-      if (branchId && expense.branchId && expense.branchId !== branchId) return false;
-      if (context?.tenantId && expense.tenantId && expense.tenantId !== context.tenantId) return false;
-      const expenseDateStart = /^\d{4}-\d{2}-\d{2}$/.test(String(expense.date || ''))
-        ? Date.parse(`${expense.date}T00:00:00+03:00`) : Number(expense.createdAt || 0);
-      return Number.isFinite(expenseDateStart) && expenseDateStart >= cutoff
-        && (rangeEnd === null || expenseDateStart < rangeEnd);
-    });
+    const expensesAll = expensesResult.items;
     const staffAll = staffResult.items;
     const productsAll = productsResult.items;
     const appts = (appointmentsResult.items as any[]).filter(item => !item.deletedAt);
@@ -1379,19 +1832,12 @@ export const handler = router({
 
     const rangeOrders = (orders as any[]).filter(order => {
       if (order.deletedAt) return false;
-      if (branchId) {
-        const appointment = appointmentById.get(String(order.appointmentId || ''));
-        const orderBranchId = order.branchId || appointment?.branchId;
-        if (orderBranchId && orderBranchId !== branchId) return false;
-      }
       const createdAt = Number(order.createdAt || 0);
       return !selectedDay && createdAt >= cutoff && (rangeEnd === null || createdAt < rangeEnd)
-        || selectedDay && createdAt >= selectedDay.from && createdAt < selectedDay.to;
+        || selectedDay && !order.appointmentId && createdAt >= selectedDay.from && createdAt < selectedDay.to
+        || selectedDay && order.appointmentId && appointmentById.get(String(order.appointmentId))?.date === requestedDate;
     });
     const reportStaffEarnings = calculateReportStaffEarnings(rangeOrders, appts, staffAll);
-    const rangeStaffEarningsKES = reportStaffEarnings
-      .filter(item => item.currency === 'KES')
-      .reduce((sum, item) => sum + Number(item.commission || 0) + Number(item.assistantEarnings || 0), 0);
     const staffEarnings = new Map(reportStaffEarnings.map(item => [`${item.staffId}|${item.currency}`, item]));
     const paymentMethodTotals: Record<'Cash' | 'Card' | 'M-Pesa', number> = { Cash: 0, Card: 0, 'M-Pesa': 0 };
     const revenueByCurrency: Record<string, number> = {};
@@ -1423,7 +1869,7 @@ export const handler = router({
         topServicesMap.set(`${name}|${currency}`, serviceEntry);
 
         const primaryStaffId = item.staffId || appointment?.staffId;
-        const staffIds = Array.from(new Set([primaryStaffId, item.coStaffId, item.thirdStaffId, item.helperStaffId].filter(Boolean)));
+        const staffIds = Array.from(new Set([primaryStaffId, item.coStaffId, item.thirdStaffId].filter(Boolean)));
         for (const staffId of staffIds) {
           const member = staffById.get(String(staffId));
           if (!member) continue;
@@ -1464,11 +1910,11 @@ export const handler = router({
       revenueByCurrency,
       ordersCount: rangeOrders.length,
       paymentMethodTotals,
-      expenseTotal: expensesAll.reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
+      expenseTotal: (expensesAll as any[]).filter(expense => !expense.deletedAt).reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
       productCost,
       commissionsByCurrency,
       estimatedProfitByCurrency: {
-        KES: Number(revenueByCurrency.KES || 0) - productCost - rangeStaffEarningsKES - expensesAll.reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
+        KES: Number(revenueByCurrency.KES || 0) - productCost - Number((expensesAll as any[]).filter(expense => !expense.deletedAt).reduce((sum, expense) => sum + Number(expense.amount || 0), 0)),
         USD: Number(revenueByCurrency.USD || 0),
       },
       todaysAppointmentsCount: appts.filter((appointment: any) => appointment.date === nairobiDateString()).length,
@@ -1639,8 +2085,8 @@ export const handler = router({
     await db.add('accounts', [{
       id: accountId, tenantId: branch.salonId, salonName: context.salonName, branchId: branch.id,
       name, email, phone, role: isReceptionist ? 'receptionist' : 'barber', status: 'active',
-      pinHash: passwordHash(pin), staffId, createdAt: Date.now() },
-    ]);
+      pinHash: passwordHash(pin), staffId, createdAt: Date.now(),
+    }]);
     await audit('created', 'staff', { id: staffId, name, role: staffMember.role, branchId: branch.id }, context.name);
     return json({ id: staffId, accountId });
   }],
@@ -1671,7 +2117,7 @@ export const handler = router({
       if (updated.role !== undefined) accountPatch.role = String(updated.role).toLowerCase().includes('reception') ? 'receptionist' : 'barber';
       if (patch.employmentStatus === 'laid-off') accountPatch.status = 'disabled';
       if (patch.employmentStatus === 'active') accountPatch.status = 'active';
-      if (body?.pin) { accountPatch.pinHash = passwordHash(String(body.pin)); }
+      if (body?.pin) { accountPatch.pinHash = passwordHash(String(body.pin)); delete accountPatch.passwordHash; }
       await db.update('accounts', [{ id: account.id, record: accountPatch }]);
     }
     await audit('updated', 'staff', updated, context.name);
@@ -1712,14 +2158,20 @@ export const handler = router({
     const context = currentContext();
     if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can edit services', 403);
     const [existing] = await db.get('services', [params.id]);
-    if (!existing || existing.deletedAt || (context.role !== 'admin' && existing.tenantId && existing.tenantId !== context.tenantId)) return error('Service not found', 404);
+    if (!existing || existing.deletedAt || (existing.tenantId && existing.tenantId !== context.tenantId && context.role !== 'admin')) return error('Service not found', 404);
     const patch: any = {};
-    for (const field of ['approved', 'active', 'title', 'description', 'discountPct', 'startDate', 'endDate']) if (field in (body || {})) patch[field] = body[field];
-    if (patch.discountPct !== undefined && (!Number.isFinite(Number(patch.discountPct)) || Number(patch.discountPct) <= 0 || Number(patch.discountPct) > 100)) return error('Discount must be greater than zero and at most 100 percent', 400);
-    if (patch.approved !== undefined) patch.approved = Boolean(patch.approved);
-    if (patch.active !== undefined) patch.active = Boolean(patch.active);
+    for (const field of ['name', 'category', 'price', 'currency', 'durationMin', 'description', 'imageUrl', 'staffCount', 'commissionPct']) if (field in (body || {})) patch[field] = body[field];
+    if (patch.name !== undefined && !String(patch.name).trim()) return error('Name is required', 400);
+    if (patch.price !== undefined && (!Number.isFinite(Number(patch.price)) || Number(patch.price) <= 0)) return error('Price must be greater than zero', 400);
+    if (patch.imageUrl !== undefined && patch.imageUrl !== '' && (typeof patch.imageUrl !== 'string' || patch.imageUrl.length > 800000 || !/^data:image\/(jpeg|png|webp);base64,/.test(patch.imageUrl))) return error('Service image must be a supported image smaller than 800 KB.', 400);
+    if (patch.name !== undefined) patch.name = String(patch.name).trim();
+    if (patch.price !== undefined) patch.price = Number(patch.price);
+    if (patch.durationMin !== undefined) patch.durationMin = Math.max(5, Number(patch.durationMin) || 30);
+    const staffCount = serviceStaffCount(patch.staffCount ?? existing.staffCount);
+    patch.staffCount = staffCount;
+    patch.commissionPct = commissionPct(patch.commissionPct ?? existing.commissionPct, staffCount);
     const updated = { ...existing, ...patch, updatedAt: Date.now() };
-    await db.update('services', [{ id: existing.id, record: updated }]);
+    await db.update('services', [{ id: params.id, record: updated }]);
     await audit('updated', 'service', updated, context.name);
     return json({ ok: true });
   }],
@@ -1761,7 +2213,6 @@ export const handler = router({
     return json({ items: (items as any[]).filter(item => !item.deletedAt) });
   }],
   'POST /api/promotions': [async ({ body }) => {
-   
     const context = currentContext();
     if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can create promotions', 403);
     const title = String(body?.title || '').trim();
@@ -1903,7 +2354,9 @@ export const handler = router({
     const [customer] = await db.get('customers', [params.id]);
     if (!customer || customer.deletedAt) return error('Customer not found', 404);
     const { items: accounts } = await db.list('accounts', { limit: 5000 });
-    const account = (accounts as any[]).find(item => item.staffId === params.id && !item.deletedAt);
+    const account = (accounts as any[]).find(item => item.role === 'customer' && !item.deletedAt
+      && ((customer.email && String(item.email || '').toLowerCase() === String(customer.email).toLowerCase())
+        || (customer.phone && normalizeCustomerPhone(item.phone) === normalizeCustomerPhone(customer.phone))));
     if (!account) return error('This customer does not have a client login account', 404);
     await db.update('accounts', [{ id: account.id, record: { ...account, pinHash: passwordHash(pin), passwordHash: undefined, pinResetAt: Date.now() } }]);
     await audit('updated', 'account', { id: account.id, customerId: customer.id, action: 'client_pin_changed' }, context.name);
@@ -2017,12 +2470,13 @@ export const handler = router({
   }],
   'GET /api/complaints': [async () => {
     const context = currentContext();
+    if (!context || !['owner', 'admin', 'manager', 'receptionist', 'barber'].includes(context.role)) return error('Staff access is required', 403);
     const { items } = await db.list('complaints', { limit: 2000 });
     return json({ items: (items as any[]).filter(item => !item.deletedAt).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)) });
   }],
   'POST /api/complaints': [async ({ body }) => {
     const context = currentContext();
-    if (!context || !['owner', 'admin', 'manager', 'receptionist', 'barber'].includes(context.role)) return error('Only staff can submit a complaint', 403);
+    if (!context || !['owner', 'admin', 'manager', 'receptionist', 'barber'].includes(context.role)) return error('Only the owner or administrator can respond to complaints', 403);
     const targetType = String(body?.targetType || '');
     const targetName = String(body?.targetName || '').trim();
     const category = String(body?.category || '').trim();

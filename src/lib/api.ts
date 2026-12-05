@@ -177,12 +177,19 @@ export const PayoutsApi = {
 };
 
 export const PayrollApi = {
-  staff: (period: 'current' | 'last-week' | 'this-week' = 'current') => api.get(`/api/payroll/staff${period === 'current' ? '' : `?period=${period}`}`).then(r => ({ items: r.data.items as Staff[], period: r.data.period as { from: number; to: number } })),
+  staff: (period: 'current' | 'last-week' | 'this-week' = 'current') => {
+    const branchId = window.localStorage.getItem('safigroom_selected_branch') || '';
+    const params = new URLSearchParams();
+    if (period !== 'current') params.set('period', period);
+    if (branchId) params.set('branchId', branchId);
+    const query = params.toString();
+    return api.get(`/api/payroll/staff${query ? `?${query}` : ''}`).then(r => ({ items: r.data.items as Staff[], period: r.data.period as { from: number; to: number } }));
+  },
   send: (recipients: { staffId: string; amountKES: number; phone: string }[]) => api.post('/api/payroll/send', { recipients }),
   paystackStatus: () => api.get('/api/payroll/paystack/status').then(r => r.data as { configured: boolean; canSend: boolean; currency: 'KES'; amountMultiplier: number | null; webhookPath: string }),
   paystackBatches: () => api.get('/api/payroll/paystack/batches').then(r => r.data.items as PaystackPayrollBatch[]),
   syncPaystackRecipients: () => api.post('/api/payroll/paystack/recipients/sync'),
-  sendPaystack: (staffIds: string[], expectedAmountsKES: Record<string, number>, period: 'current' | 'last-week' | 'this-week' = 'current') => api.post('/api/payroll/paystack/send', { staffIds, expectedAmountsKES, period }),
+  sendPaystack: (staffIds: string[], expectedAmountsKES: Record<string, number>, period: 'current' | 'last-week' | 'this-week' = 'current') => api.post('/api/payroll/paystack/send', { staffIds, expectedAmountsKES, period, branchId: window.localStorage.getItem('safigroom_selected_branch') || '' }),
 };
 
 export const DashboardApi = {
