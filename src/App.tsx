@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Home, Calendar, Scissors, Contact, ShoppingCart, DollarSign, Sparkles, Menu, X, Tag, BarChart3, CreditCard, Percent, ClipboardList, Building2, KeyRound, MessageSquare, Fingerprint, Activity } from 'lucide-react';
+import { Home, Calendar, Scissors, Contact, ShoppingCart, DollarSign, Sparkles, Menu, X, Tag, BarChart3, CreditCard, Percent, ClipboardList, Building2, KeyRound, MessageSquare, Fingerprint, Activity, ReceiptText } from 'lucide-react';
 import { AttendanceApi, AuthApi, BranchesApi, StaffApi } from './lib/api';
 import { Button, Field, Input, Modal, ToastHost, toast } from './components/ui';
 import AppErrorBoundary from './components/AppErrorBoundary';
@@ -27,8 +27,9 @@ import Attendance from './tabs/Attendance';
 import StaffPerformance from './tabs/StaffPerformance';
 import InstallAppButton from './components/InstallAppButton';
 import Complaints from './tabs/Complaints';
+import Expenses from './tabs/Expenses';
 
-type TabKey = 'dashboard' | 'appointments' | 'attendance' | 'messages' | 'staff' | 'customers' | 'pos' | 'services' | 'memberships' | 'promotions' | 'reviews' | 'complaints' | 'reports' | 'staff-performance' | 'finance' | 'ai' | 'booking' | 'logs' | 'admin';
+type TabKey = 'dashboard' | 'appointments' | 'attendance' | 'messages' | 'staff' | 'customers' | 'pos' | 'services' | 'memberships' | 'promotions' | 'reviews' | 'complaints' | 'reports' | 'staff-performance' | 'finance' | 'expenses' | 'ai' | 'booking' | 'logs' | 'admin';
 
 const TABS: { key: TabKey; label: string; icon: any; roles: Role[] }[] = [
   { key: 'dashboard', label: 'Dashboard', icon: Home, roles: ['owner', 'barber', 'receptionist', 'customer', 'admin'] },
@@ -291,6 +292,7 @@ function App() {
                 {tab === 'customers' && <CustomersTab role={effectiveRole} />}
                 {tab === 'pos' && !attendanceLocked && <POS appointment={posAppointment} currentStaffId={account?.staffId} onSaleComplete={() => { setPosAppointment(undefined); toast('Sale completed and recorded.', 'success'); }} />}
                 {tab === 'finance' && <Finance />}
+                {tab === 'expenses' && <Expenses role={effectiveRole} branchId={selectedBranchId} />}
                 {tab === 'reports' && <Reports role={effectiveRole} />}
                 {tab === 'staff-performance' && <StaffPerformance />}
                 {tab === 'ai' && <AIAssistant />}

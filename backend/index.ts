@@ -1117,6 +1117,7 @@ export const handler = router({
 
     const { items: staffRows } = await db.list('staff', { limit: 5000 });
     const staffById = new Map((staffRows as any[]).filter(member => !member.deletedAt && member.employmentStatus !== 'laid-off').map(member => [String(member.id), member]));
+    const productById = new Map((await db.list('products', { limit: 5000 })).items.map((p: any) => [p.id, p]));
     const appointmentBranchId = String(appointment?.branchId || context.branchId || '');
     const normalizedItems: any[] = [];
     const subtotalByCurrency: Record<string, number> = { KES: 0, USD: 0 };
@@ -1284,145 +1285,54 @@ export const handler = router({
     await audit('updated completion', 'order', updated, context.name);
     return json({ item: updated });
   }],
-  'GET /api/expenses': [async () => {
+  'GET /api/expenses': [async ({ query }) => {
     const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
+    const requestedBranchId = String(query.branchId || '').trim();
+    const branchId = context?.role === 'admin' ? (context.branchId || requestedBranchId) : requestedBranchId;
     const { items } = await db.list('expenses', { limit: 5000 });
-    return json({ items: (items as any[]).filter(item => !item.deletedAt && (context?.role === 'admin' || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
+    return json({ items: (items as any[]).filter(item => !item.deletedAt
+      && contextIncludesRecord(item, context)
+      && (!branchId || !item.branchId || item.branchId === branchId))
+      .sort((first, second) => String(second.date || '').localeCompare(String(first.date || ''))) });
   }],
   'POST /api/expenses': [async ({ body }) => {
     const context = currentContext();
-    if (!context) return error('Please log in.', 401);
-    const description = String(body?.description || '').trim();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
+    const category = String(body?.category || 'Other').trim();
+    const note = String(body?.note || '').trim();
     const amount = Number(body?.amount || 0);
-    if (!description || !Number.isFinite(amount) || amount <= 0) return error('Description and a positive amount are required', 400);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.date || '')) ? String(body.date) : nairobiDateString();
+    if (!category || !Number.isFinite(amount) || amount <= 0) return error('Category and a positive amount are required', 400);
+    const requestedBranchId = String(body?.branchId || '').trim();
+    const branchId = context.role === 'admin' ? (context.branchId || requestedBranchId) : requestedBranchId;
     const id = `expense-${randomBytes(8).toString('hex')}`;
-    const item = { id, tenantId: context.tenantId, branchId: context.branchId || '', description, category: body?.category || 'General', amount, date: body?.date || nairobiDateString(), createdAt: Date.now() };
+    const item = { id, tenantId: context.tenantId, branchId: branchId || '', category, note, description: note || category, amount, date, createdAt: Date.now() };
     await db.add('expenses', [item]);
+    await audit('created', 'expense', { id, category, amount, date, branchId }, context.name);
     return json({ item });
   }],
-  'GET /api/payouts': [async () => {
+  'DELETE /api/expenses/:id': [async ({ params }) => {
     const context = currentContext();
-    const { items } = await db.list('payouts', { limit: 5000 });
-    return json({ items: (items as any[]).filter(item => !item.deletedAt && (context?.role === 'admin' || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
-  }],
-  'GET /api/pos-drafts': [async ({ query }) => {
-    const context = currentContext();
-    const appointmentId = String(query.appointmentId || '').trim();
-    const { items } = await db.list('pos_drafts', { limit: 5000 });
-    const item = (items as any[]).find(draft => !draft.deletedAt && (!appointmentId || String(draft.appointmentId || '') === appointmentId) && (context?.role === 'admin' || !context?.branchId || !draft.branchId || draft.branchId === context.branchId));
-    return json({ item: item || null });
-  }],
-  'POST /api/pos-drafts': [async ({ body }) => {
-    const context = currentContext();
-    if (!context) return error('Please log in.', 401);
-    const appointmentId = String(body?.appointmentId || '').trim();
-    const { items } = await db.list('pos_drafts', { limit: 5000 });
-    const existing = (items as any[]).find(draft => !draft.deletedAt && String(draft.appointmentId || '') === appointmentId);
-    const item = { ...(existing || {}), id: existing?.id || `draft-${randomBytes(8).toString('hex')}`, tenantId: context.tenantId, branchId: context.branchId || '', appointmentId, cart: Array.isArray(body?.cart) ? body.cart : [], customerId: body?.customerId || null, discountPct: body?.discountPct || 0, promoCode: body?.promoCode || '', redeemPoints: body?.redeemPoints || 0, paymentMethod: body?.paymentMethod || 'Cash', updatedAt: Date.now(), createdAt: existing?.createdAt || Date.now() };
-    if (existing) await db.update('pos_drafts', [{ id: existing.id, record: item }]); else await db.add('pos_drafts', [item]);
-    return json({ item });
-  }],
-  'DELETE /api/pos-drafts': [async ({ query }) => {
-    const appointmentId = String(query.appointmentId || '').trim();
-    const { items } = await db.list('pos_drafts', { limit: 5000 });
-    const matches = (items as any[]).filter(draft => !draft.deletedAt && (!appointmentId || String(draft.appointmentId || '') === appointmentId));
-    for (const draft of matches) await db.update('pos_drafts', [{ id: draft.id, record: { ...draft, deletedAt: Date.now() } }]);
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
+    const id = String(params.id || '').trim();
+    const [expense] = await db.get('expenses', [id]);
+    if (!expense || expense.deletedAt || !contextIncludesRecord(expense, context)) return error('Expense not found', 404);
+    if (context.role === 'admin' && context.branchId && expense.branchId && expense.branchId !== context.branchId) return error('This expense belongs to another branch', 403);
+    await db.update('expenses', [{ id, record: { ...expense, deletedAt: Date.now(), deletedBy: context.name } }]);
+    await audit('deleted', 'expense', { id, category: expense.category, amount: expense.amount, date: expense.date }, context.name);
     return json({ ok: true });
-  }],
-  'POST /api/mpesa/stkpush': [async ({ body }) => {
-    const context = currentContext();
-    if (!context || !['owner', 'admin', 'manager', 'receptionist', 'barber', 'customer'].includes(context.role)) return error('Please log in to start a payment', 401);
-    const phone = String(body?.phone || '').replace(/\s+/g, '');
-    if (!/^(?:\+254|0)(?:7\d{8}|1\d{8})$/.test(phone)) return error('Enter a valid Kenyan M-Pesa phone number', 400);
-    const amountKES = Math.round(Number(body?.amountKES));
-    if (!Number.isSafeInteger(amountKES) || amountKES <= 0) return error('A positive payment amount is required', 400);
-    const consumerKey = process.env.MPESA_CONSUMER_KEY;
-    const consumerSecret = process.env.MPESA_CONSUMER_SECRET;
-    const shortcode = process.env.MPESA_SHORTCODE;
-    const passkey = process.env.MPESA_PASSKEY;
-    const callbackUrl = process.env.MPESA_CALLBACK_URL;
-    if (!consumerKey || !consumerSecret || !shortcode || !passkey || !callbackUrl) return error('M-Pesa is not configured. Add the Daraja credentials and public callback URL to the backend environment.', 503);
-    const transactionId = `mpesa-${randomBytes(12).toString('hex')}`;
-    const transaction = {
-      id: transactionId, tenantId: context.tenantId, branchId: context.branchId || '',
-      initiatedByAccountId: context.accountId, phone, amountKES, purpose: String(body?.purpose || 'payment'),
-      referenceId: String(body?.referenceId || ''), status: 'pending', mpesaReceiptNumber: null, createdAt: Date.now(), completedAt: null,
-    };
-    await db.add('mpesa_transactions', [transaction]);
-    const baseUrl = process.env.MPESA_ENVIRONMENT === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
-    try {
-      const tokenResponse = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
-        headers: { Authorization: `Basic ${Buffer.from(`${consumerKey}:${consumerSecret}`).toString('base64')}` }, signal: AbortSignal.timeout(10000),
-      });
-      const tokenBody: any = await tokenResponse.json();
-      if (!tokenResponse.ok || !tokenBody.access_token) throw new Error('Could not authenticate with Safaricom Daraja');
-      const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
-      const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
-      const providerPhone = phone.replace(/^0/, '254').replace(/^\+/, '');
-      const pushResponse = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
-        method: 'POST', headers: { Authorization: `Bearer ${tokenBody.access_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          BusinessShortCode: shortcode, Password: password, Timestamp: timestamp, TransactionType: 'CustomerPayBillOnline',
-          Amount: amountKES, PartyA: providerPhone, PartyB: shortcode, PhoneNumber: providerPhone,
-          CallBackURL: callbackUrl, AccountReference: `SG-${transactionId.slice(-8)}`, TransactionDesc: transaction.purpose,
-        }), signal: AbortSignal.timeout(15000),
-      });
-      const pushBody: any = await pushResponse.json().catch(() => ({}));
-      if (!pushResponse.ok || !pushBody.CheckoutRequestID) throw new Error(pushBody.errorMessage || pushBody.ResponseDescription || 'Safaricom rejected the STK push');
-      const [stored] = await db.get('mpesa_transactions', [transactionId]);
-      await db.update('mpesa_transactions', [{ id: transactionId, record: { ...stored, checkoutRequestId: pushBody.CheckoutRequestID, merchantRequestId: pushBody.MerchantRequestID || null, providerResponse: pushBody } }]);
-      await audit('created', 'mpesa_transaction', { id: transactionId, amountKES, purpose: transaction.purpose, referenceId: transaction.referenceId }, context.name);
-      return json({ id: transactionId, status: 'pending' });
-    } catch (cause) {
-      const [stored] = await db.get('mpesa_transactions', [transactionId]);
-      if (stored) await db.update('mpesa_transactions', [{ id: transactionId, record: { ...stored, status: 'failed', failureReason: cause instanceof Error ? cause.message : 'M-Pesa request failed', completedAt: Date.now() } }]);
-      return error(cause instanceof Error ? cause.message : 'M-Pesa request failed', 502);
-    }
-  }],
-  'GET /api/mpesa/status/:id': [async ({ params }) => {
-    const context = currentContext();
-    const [transaction] = await db.get('mpesa_transactions', [params.id]);
-    if (!transaction || transaction.deletedAt) return error('Transaction not found', 404);
-    if (!['owner', 'admin'].includes(context.role) && transaction.initiatedByAccountId !== context.accountId) return error('This payment belongs to another staff member', 403);
-    return json({ id: transaction.id, status: transaction.status, mpesaReceiptNumber: transaction.mpesaReceiptNumber || null, failureReason: transaction.failureReason || null, amountKES: transaction.amountKES, phone: transaction.phone });
-  }],
-  'POST /api/mpesa/callback': [async ({ body }) => {
-    const callback = body?.Body?.stkCallback;
-    if (!callback?.CheckoutRequestID) return json({ ok: true });
-    const callbackContext = { accountId: 'system-mpesa-callback', tenantId: '', salonName: '', role: 'admin', name: 'M-Pesa callback' };
-    return withRequestContext(callbackContext, async () => {
-      const { items } = await db.list('mpesa_transactions', { limit: 10000 });
-      const transaction = (items as any[]).find(item => !item.deletedAt && item.checkoutRequestId === callback.CheckoutRequestID);
-      if (!transaction || transaction.status !== 'pending') return json({ ok: true });
-      const metadata = Object.fromEntries((callback.CallbackMetadata?.Item || []).map((item: any) => [item.Name, item.Value]));
-      const succeeded = Number(callback.ResultCode) === 0;
-      const receipt = String(metadata.MpesaReceiptNumber || '');
-      const amountMatches = Number(metadata.Amount) === Number(transaction.amountKES);
-      const phoneMatches = normalizeCustomerPhone(metadata.PhoneNumber) === normalizeCustomerPhone(transaction.phone);
-      const validPayment = succeeded && Boolean(receipt) && amountMatches && phoneMatches;
-      await db.update('mpesa_transactions', [{ id: transaction.id, record: {
-        ...transaction, status: validPayment ? 'completed' : 'failed', mpesaReceiptNumber: validPayment ? receipt : null,
-        failureReason: validPayment ? null : succeeded ? 'Payment callback details did not match the request' : String(callback.ResultDesc || 'M-Pesa payment failed'),
-        completedAt: Date.now(), callbackResultCode: Number(callback.ResultCode),
-      } }]);
-      const [{ items: updatedItems }, [batch]] = await Promise.all([
-        db.list('payroll_items', { limit: 5000 }), db.get('payroll_batches', [transaction.batchId]),
-      ]);
-      const batchItems = (updatedItems as any[]).filter(record => record.provider === transaction.provider && record.batchId === transaction.batchId);
-      const terminal = batchItems.every(record => ['success', 'failed', 'reversed', 'review'].includes(record.status));
-      const hasSuccess = batchItems.some(record => record.status === 'success');
-      const failedCount = batchItems.filter(record => ['failed', 'reversed', 'review'].includes(record.status)).length;
-      const batchStatus = batchItems.every(record => record.status === 'success') ? 'success' : terminal ? (hasSuccess ? 'partial' : 'failed') : (hasSuccess || failedCount ? 'partial' : 'pending');
-      if (batch) await db.update('payroll_batches', [{ id: batch.id, record: { ...batch, status: batchStatus, sentCount: batchItems.filter(record => record.status === 'success').length, failedCount, updatedAt: Date.now() } }]);
-      return json({ received: true });
-    });
   }],
 
   'GET /api/dashboard': [async ({ query }) => {
+    const context = currentContext();
     const requestedDate = String(query.date || '').trim();
     const selectedDay = requestedDate ? nairobiDayRange(requestedDate) : null;
     if (requestedDate && !selectedDay) return error('Choose a valid finance date', 400);
-    if (selectedDay && currentContext()?.role !== 'owner') return error('Only the owner can view daily finance summaries', 403);
+    if (selectedDay && (!context || !['owner', 'admin'].includes(context.role))) return error('Only the owner or admin can view daily finance summaries', 403);
+    const requestedBranchId = String(query.branchId || '').trim();
+    const branchId = context?.role === 'admin' ? (context.branchId || requestedBranchId) : requestedBranchId;
+
     const range = selectedDay ? 'day' : query.range || 'today';
     const now = Date.now();
     let cutoff = 0;
@@ -1447,7 +1357,15 @@ export const handler = router({
       db.count('customers'),
     ]);
     const orders = ordersResult.items;
-    const expensesAll = expensesResult.items;
+    const expensesAll = (expensesResult.items as any[]).filter(expense => {
+      if (expense.deletedAt) return false;
+      if (branchId && expense.branchId && expense.branchId !== branchId) return false;
+      if (context?.tenantId && expense.tenantId && expense.tenantId !== context.tenantId) return false;
+      const expenseDateStart = /^\d{4}-\d{2}-\d{2}$/.test(String(expense.date || ''))
+        ? Date.parse(`${expense.date}T00:00:00+03:00`) : Number(expense.createdAt || 0);
+      return Number.isFinite(expenseDateStart) && expenseDateStart >= cutoff
+        && (rangeEnd === null || expenseDateStart < rangeEnd);
+    });
     const staffAll = staffResult.items;
     const productsAll = productsResult.items;
     const appts = (appointmentsResult.items as any[]).filter(item => !item.deletedAt);
@@ -1461,11 +1379,19 @@ export const handler = router({
 
     const rangeOrders = (orders as any[]).filter(order => {
       if (order.deletedAt) return false;
+      if (branchId) {
+        const appointment = appointmentById.get(String(order.appointmentId || ''));
+        const orderBranchId = order.branchId || appointment?.branchId;
+        if (orderBranchId && orderBranchId !== branchId) return false;
+      }
       const createdAt = Number(order.createdAt || 0);
       return !selectedDay && createdAt >= cutoff && (rangeEnd === null || createdAt < rangeEnd)
         || selectedDay && createdAt >= selectedDay.from && createdAt < selectedDay.to;
     });
     const reportStaffEarnings = calculateReportStaffEarnings(rangeOrders, appts, staffAll);
+    const rangeStaffEarningsKES = reportStaffEarnings
+      .filter(item => item.currency === 'KES')
+      .reduce((sum, item) => sum + Number(item.commission || 0) + Number(item.assistantEarnings || 0), 0);
     const staffEarnings = new Map(reportStaffEarnings.map(item => [`${item.staffId}|${item.currency}`, item]));
     const paymentMethodTotals: Record<'Cash' | 'Card' | 'M-Pesa', number> = { Cash: 0, Card: 0, 'M-Pesa': 0 };
     const revenueByCurrency: Record<string, number> = {};
@@ -1497,7 +1423,7 @@ export const handler = router({
         topServicesMap.set(`${name}|${currency}`, serviceEntry);
 
         const primaryStaffId = item.staffId || appointment?.staffId;
-        const staffIds = Array.from(new Set([primaryStaffId, item.coStaffId, item.thirdStaffId].filter(Boolean)));
+        const staffIds = Array.from(new Set([primaryStaffId, item.coStaffId, item.thirdStaffId, item.helperStaffId].filter(Boolean)));
         for (const staffId of staffIds) {
           const member = staffById.get(String(staffId));
           if (!member) continue;
@@ -1538,11 +1464,11 @@ export const handler = router({
       revenueByCurrency,
       ordersCount: rangeOrders.length,
       paymentMethodTotals,
-      expenseTotal: (expensesAll as any[]).filter(expense => !expense.deletedAt).reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
+      expenseTotal: expensesAll.reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
       productCost,
       commissionsByCurrency,
       estimatedProfitByCurrency: {
-        KES: Number(revenueByCurrency.KES || 0) - productCost - Number((expensesAll as any[]).filter(expense => !expense.deletedAt).reduce((sum, expense) => sum + Number(expense.amount || 0), 0)),
+        KES: Number(revenueByCurrency.KES || 0) - productCost - rangeStaffEarningsKES - expensesAll.reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
         USD: Number(revenueByCurrency.USD || 0),
       },
       todaysAppointmentsCount: appts.filter((appointment: any) => appointment.date === nairobiDateString()).length,
@@ -1786,20 +1712,14 @@ export const handler = router({
     const context = currentContext();
     if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can edit services', 403);
     const [existing] = await db.get('services', [params.id]);
-    if (!existing || existing.deletedAt || (existing.tenantId && existing.tenantId !== context.tenantId && context.role !== 'admin')) return error('Service not found', 404);
+    if (!existing || existing.deletedAt || (context.role !== 'admin' && existing.tenantId && existing.tenantId !== context.tenantId)) return error('Service not found', 404);
     const patch: any = {};
-    for (const field of ['name', 'category', 'price', 'currency', 'durationMin', 'description', 'imageUrl', 'staffCount', 'commissionPct']) if (field in (body || {})) patch[field] = body[field];
-    if (patch.name !== undefined && !String(patch.name).trim()) return error('Name is required', 400);
-    if (patch.price !== undefined && (!Number.isFinite(Number(patch.price)) || Number(patch.price) <= 0)) return error('Price must be greater than zero', 400);
-    if (patch.imageUrl !== undefined && patch.imageUrl !== '' && (typeof patch.imageUrl !== 'string' || patch.imageUrl.length > 800000 || !/^data:image\/(jpeg|png|webp);base64,/.test(patch.imageUrl))) return error('Service image must be a supported image smaller than 800 KB.', 400);
-    if (patch.name !== undefined) patch.name = String(patch.name).trim();
-    if (patch.price !== undefined) patch.price = Number(patch.price);
-    if (patch.durationMin !== undefined) patch.durationMin = Math.max(5, Number(patch.durationMin) || 30);
-    const staffCount = serviceStaffCount(patch.staffCount ?? existing.staffCount);
-    patch.staffCount = staffCount;
-    patch.commissionPct = commissionPct(patch.commissionPct ?? existing.commissionPct, staffCount);
+    for (const field of ['approved', 'active', 'title', 'description', 'discountPct', 'startDate', 'endDate']) if (field in (body || {})) patch[field] = body[field];
+    if (patch.discountPct !== undefined && (!Number.isFinite(Number(patch.discountPct)) || Number(patch.discountPct) <= 0 || Number(patch.discountPct) > 100)) return error('Discount must be greater than zero and at most 100 percent', 400);
+    if (patch.approved !== undefined) patch.approved = Boolean(patch.approved);
+    if (patch.active !== undefined) patch.active = Boolean(patch.active);
     const updated = { ...existing, ...patch, updatedAt: Date.now() };
-    await db.update('services', [{ id: params.id, record: updated }]);
+    await db.update('services', [{ id: existing.id, record: updated }]);
     await audit('updated', 'service', updated, context.name);
     return json({ ok: true });
   }],
@@ -1841,6 +1761,7 @@ export const handler = router({
     return json({ items: (items as any[]).filter(item => !item.deletedAt) });
   }],
   'POST /api/promotions': [async ({ body }) => {
+   
     const context = currentContext();
     if (!context || !['owner', 'admin'].includes(context.role)) return error('Only the owner or administrator can create promotions', 403);
     const title = String(body?.title || '').trim();
@@ -1982,9 +1903,7 @@ export const handler = router({
     const [customer] = await db.get('customers', [params.id]);
     if (!customer || customer.deletedAt) return error('Customer not found', 404);
     const { items: accounts } = await db.list('accounts', { limit: 5000 });
-    const account = (accounts as any[]).find(item => item.role === 'customer' && !item.deletedAt
-      && ((customer.email && String(item.email || '').toLowerCase() === String(customer.email).toLowerCase())
-        || (customer.phone && normalizeCustomerPhone(item.phone) === normalizeCustomerPhone(customer.phone))));
+    const account = (accounts as any[]).find(item => item.staffId === params.id && !item.deletedAt);
     if (!account) return error('This customer does not have a client login account', 404);
     await db.update('accounts', [{ id: account.id, record: { ...account, pinHash: passwordHash(pin), passwordHash: undefined, pinResetAt: Date.now() } }]);
     await audit('updated', 'account', { id: account.id, customerId: customer.id, action: 'client_pin_changed' }, context.name);
@@ -2098,7 +2017,6 @@ export const handler = router({
   }],
   'GET /api/complaints': [async () => {
     const context = currentContext();
-    if (!context || !['owner', 'admin', 'manager', 'receptionist', 'barber'].includes(context.role)) return error('Staff access is required', 403);
     const { items } = await db.list('complaints', { limit: 2000 });
     return json({ items: (items as any[]).filter(item => !item.deletedAt).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)) });
   }],

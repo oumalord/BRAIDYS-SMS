@@ -166,8 +166,9 @@ export const PosDraftsApi = {
 };
 
 export const ExpensesApi = {
-  list: () => api.get('/api/expenses').then(r => r.data.items as Expense[]),
-  create: (e: Partial<Expense>) => api.post('/api/expenses', e).then(r => { invalidate('dashboard'); return r; }),
+  list: (branchId?: string) => api.get(`/api/expenses${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`).then(r => r.data.items as Expense[]),
+  create: (e: Partial<Expense> & { branchId?: string }) => api.post('/api/expenses', e).then(r => { invalidate('dashboard'); return r; }),
+  remove: (id: string) => api.delete(`/api/expenses/${encodeURIComponent(id)}`).then(r => { invalidate('dashboard'); return r; }),
 };
 
 export const PayoutsApi = {
@@ -185,8 +186,16 @@ export const PayrollApi = {
 };
 
 export const DashboardApi = {
-  get: (range: string) => cached(`dashboard:${range}`, 10000, () => api.get(`/api/dashboard?range=${range}`).then(r => r.data as DashboardData)),
-  getDay: (date: string) => cached(`dashboard:day:${date}`, 10000, () => api.get(`/api/dashboard?date=${encodeURIComponent(date)}`).then(r => r.data as DashboardData)),
+  get: (range: string) => {
+    const branchId = window.localStorage.getItem('safigroom_selected_branch') || '';
+    const key = `dashboard:${branchId}:${range}`;
+    return cached(key, 10000, () => api.get(`/api/dashboard?range=${range}${branchId ? `&branchId=${encodeURIComponent(branchId)}` : ''}`).then(r => r.data as DashboardData));
+  },
+  getDay: (date: string) => {
+    const branchId = window.localStorage.getItem('safigroom_selected_branch') || '';
+    const key = `dashboard:day:${branchId}:${date}`;
+    return cached(key, 10000, () => api.get(`/api/dashboard?date=${encodeURIComponent(date)}${branchId ? `&branchId=${encodeURIComponent(branchId)}` : ''}`).then(r => r.data as DashboardData));
+  },
 };
 
 export const RebookingApi = {
