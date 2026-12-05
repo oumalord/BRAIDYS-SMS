@@ -82,7 +82,7 @@ function Messages({ role }: { role: Role }) {
           </div>
         )}
         <form onSubmit={e => { e.preventDefault(); send(); }} className="flex gap-2 mt-4">
-          <Input aria-label="Message text" placeholder={role === 'barber' && !asStaffId ? 'Select who you are posting as first…' : 'Write a message…'} value={text} onChange={e => setText(e.target.value)} disabled={role === 'barber' && !asStaffId} />
+          <Input aria-label="Message text" placeholder={role === 'barber' && !asStaffId ? 'Select who you are posting as first…' : 'Write a message…'} value={text} onChange={e => setText(e.target.value)} onKeyDown={event => event.stopPropagation()} disabled={role === 'barber' && !asStaffId} />
           <Button type="submit" disabled={!text.trim() || (role === 'barber' && !asStaffId)}><Send size={15} aria-hidden="true" /></Button>
         </form>
       </Card>

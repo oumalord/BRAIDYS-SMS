@@ -51,7 +51,7 @@ function AIAssistant() {
           <div ref={endRef} />
         </div>
         <form onSubmit={e => { e.preventDefault(); ask(input); }} className="flex gap-2 mt-4">
-          <Input aria-label="Ask the AI business manager" placeholder="Ask about revenue, staff, inventory…" value={input} onChange={e => setInput(e.target.value)} />
+          <Input aria-label="Ask the AI business manager" placeholder="Ask about revenue, staff, inventory…" value={input} onChange={e => setInput(e.target.value)} onKeyDown={event => event.stopPropagation()} />
           <Button type="submit" disabled={loading}><Send size={15} aria-hidden="true" /></Button>
         </form>
       </Card>

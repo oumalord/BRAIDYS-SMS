@@ -37,6 +37,7 @@ function Finance() {
   const [paystackBatches, setPaystackBatches] = useState<PaystackPayrollBatch[]>([]);
   const [staff, setStaff] = useState<Staff[]>([]);
   const [payrollPeriod, setPayrollPeriod] = useState<{ from: number; to: number } | null>(null);
+  const [payrollSelection, setPayrollSelection] = useState<'last-week' | 'this-week'>('last-week');
   const [payrollLoading, setPayrollLoading] = useState(true);
   const [payrollError, setPayrollError] = useState('');
   const [paystackConfigured, setPaystackConfigured] = useState(false);
@@ -55,15 +56,15 @@ function Finance() {
   const [breakdownLoading, setBreakdownLoading] = useState(false);
   const [breakdownError, setBreakdownError] = useState('');
 
-  const loadPayroll = () => {
+  const loadPayroll = (period: 'last-week' | 'this-week' = payrollSelection) => {
     setPayrollLoading(true);
     setPayrollError('');
-    PayrollApi.staff('this-week')
+    PayrollApi.staff(period)
       .then(payroll => {
         setStaff(payroll.items);
         setPayrollPeriod(payroll.period);
       })
-      .catch((cause: any) => setPayrollError(cause?.message || 'Could not load this week’s payroll data.'))
+      .catch((cause: any) => setPayrollError(cause?.message || 'Could not load payroll data.'))
       .finally(() => setPayrollLoading(false));
   };
   const load = (refreshPayroll = true) => {
@@ -147,13 +148,14 @@ function Finance() {
     const recipients = paystackRecipients;
     if (!recipients.length) { toast('No unpaid KES earnings are available to transfer.', 'error'); return; }
     const totalKES = recipients.reduce((sum, item) => sum + item.amountKES, 0);
-    if (!window.confirm(`Submit ${fmtMoney(totalKES, 'KES')} for ${recipients.length} staff member${recipients.length === 1 ? '' : 's'} to Paystack for this week (${payrollDateRange})? Earnings will be marked paid only after Paystack confirms each transfer.`)) return;
+    const periodLabel = payrollSelection === 'last-week' ? 'last week' : 'this week';
+    if (!window.confirm(`Submit ${fmtMoney(totalKES, 'KES')} for ${recipients.length} staff member${recipients.length === 1 ? '' : 's'} to Paystack for ${periodLabel} (${payrollDateRange})? Earnings will be marked paid only after Paystack confirms each transfer.`)) return;
     setPayrollSending(true);
     try {
-      const response = await PayrollApi.sendPaystack(recipients.map(({ member }) => member.id), Object.fromEntries(recipients.map(({ member, amountKES }) => [member.id, amountKES])), 'this-week');
+      const response = await PayrollApi.sendPaystack(recipients.map(({ member }) => member.id), Object.fromEntries(recipients.map(({ member, amountKES }) => [member.id, amountKES])), payrollSelection);
       const result = response.data;
       toast(`Paystack accepted ${result.pendingCount + result.successCount}/${result.employeeCount} transfers. Only confirmed transfers are marked paid.`, 'success');
-      loadPayroll();
+      loadPayroll(payrollSelection);
       PayrollApi.paystackBatches().then(setPaystackBatches).catch(() => undefined);
     } catch (cause: any) {
       toast(cause?.message || 'Paystack payroll transfer failed.', 'error');
@@ -231,7 +233,7 @@ function Finance() {
     setBreakdown(null);
     setBreakdownError('');
     setBreakdownLoading(true);
-    try { setBreakdown(await AppointmentsApi.staffWeeklyWork(member.id, undefined, 'this-week')); }
+    try { setBreakdown(await AppointmentsApi.staffWeeklyWork(member.id, undefined, payrollSelection)); }
     catch (cause: any) { setBreakdownError(cause?.message || 'Could not load this staff member’s appointment earnings.'); }
     finally { setBreakdownLoading(false); }
   };
@@ -378,14 +380,32 @@ function Finance() {
       )}
 
       <Card className="p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4"><div><h2 className="font-semibold">This week’s unpaid payroll</h2><p className="text-xs text-[#6E6E73]">Current period: {payrollDateRange}. Earnings are counted only once an appointment is completed.</p></div><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={downloadPayroll} disabled={payrollLoading || !payrollStaff.length}><Download size={16} aria-hidden="true" />Download payroll CSV</Button><Button variant="secondary" onClick={loadPayroll} disabled={payrollLoading}>{payrollLoading ? 'Refreshing…' : 'Refresh payroll'}</Button><Button variant="secondary" onClick={sendPayroll} disabled={payrollSending || payrollLoading}>{payrollSending ? 'Sending…' : 'Send M-Pesa batch'}</Button>{canSendPaystack && <><Button variant="secondary" onClick={syncPaystackRecipients} disabled={recipientsSyncing || payrollSending || payrollLoading}><Users size={16} aria-hidden="true" />{recipientsSyncing ? 'Syncing…' : 'Sync recipients'}</Button>{paystackConfigured && <Button onClick={sendPaystackPayroll} disabled={payrollSending || payrollLoading || recipientsSyncing || !paystackRecipients.length || paystackRecipientsMissingCount > 0}>{payrollSending ? 'Submitting…' : 'Pay'}</Button>}</>}</div></div>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+          <div>
+            <h2 className="font-semibold">Unpaid payroll</h2>
+            <p className="text-xs text-[#6E6E73]">Selected period: {payrollDateRange}. Earnings are counted only once an appointment is completed.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select aria-label="Payroll period" value={payrollSelection} onChange={event => { const period = event.target.value as 'last-week' | 'this-week'; setPayrollSelection(period); loadPayroll(period); }} className="w-auto">
+              <option value="last-week">Last week earnings</option>
+              <option value="this-week">This week earnings</option>
+            </Select>
+            <Button variant="secondary" onClick={downloadPayroll} disabled={payrollLoading || !payrollStaff.length}><Download size={16} aria-hidden="true" />Download payroll CSV</Button>
+            <Button variant="secondary" onClick={() => loadPayroll(payrollSelection)} disabled={payrollLoading}>{payrollLoading ? 'Refreshing…' : 'Refresh payroll'}</Button>
+            <Button variant="secondary" onClick={sendPayroll} disabled={payrollSending || payrollLoading}>{payrollSending ? 'Sending…' : 'Send M-Pesa batch'}</Button>
+            {canSendPaystack && <>
+              <Button variant="secondary" onClick={syncPaystackRecipients} disabled={recipientsSyncing || payrollSending || payrollLoading}><Users size={16} aria-hidden="true" />{recipientsSyncing ? 'Syncing…' : 'Sync recipients'}</Button>
+              {paystackConfigured && <Button onClick={sendPaystackPayroll} disabled={payrollSending || payrollLoading || recipientsSyncing || !paystackRecipients.length || paystackRecipientsMissingCount > 0}>{payrollSending ? 'Submitting…' : 'Pay'}</Button>}
+            </>}
+          </div>
+        </div>
         {paystackConfigured ? <p className="mb-3 text-xs text-[#6E6E73]">Live Paystack KES transfers are configured. Sync recipients before sending; each click submits one bulk transfer request to their registered M-PESA numbers.</p> : <p className="mb-3 text-xs text-[#6E6E73]">Paystack payroll requires a live secret key in the backend environment.</p>}
         {paystackConfigured && paystackRecipientsMissingCount > 0 && <p role="status" className="mb-3 text-xs text-amber-700">{paystackRecipientsMissingCount} staff recipient{paystackRecipientsMissingCount === 1 ? '' : 's'} need syncing before Paystack can send.</p>}
-        {!payrollLoading && !payrollError && <div className="my-4 flex flex-col gap-1 border-y border-black/10 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Paystack deposit needed</p><p className="text-xs text-[#6E6E73]">Unpaid KES earnings from this week ({payrollDateRange}) for {paystackRecipients.length} staff member{paystackRecipients.length === 1 ? '' : 's'}, rounded per person.</p></div><p className="text-lg font-semibold">{fmtMoney(paystackDepositTotalKES, 'KES')}</p></div>}
+        {!payrollLoading && !payrollError && <div className="my-4 flex flex-col gap-1 border-y border-black/10 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-sm font-semibold">Paystack deposit needed</p><p className="text-xs text-[#6E6E73]">Unpaid KES earnings from {payrollSelection === 'last-week' ? 'last week' : 'this week'} ({payrollDateRange}) for {paystackRecipients.length} staff member{paystackRecipients.length === 1 ? '' : 's'}, rounded per person.</p></div><p className="text-lg font-semibold">{fmtMoney(paystackDepositTotalKES, 'KES')}</p></div>}
         {payrollLoading ? <p className="text-sm text-[#6E6E73]">Loading staff payroll…</p> : payrollError ? <p role="alert" className="text-sm text-amber-700">{payrollError} Use “Refresh payroll” to try again.</p> : payrollStaff.length === 0 ? <p className="text-sm text-[#6E6E73]">No active staff records were returned for payroll.</p> : <><div className="space-y-2">{payrollStaff.map(member => { const commission = member.commissionEarnedWeek || 0; const assistant = member.assistantEarnedWeek || 0; const calculated = Math.round(commission + assistant); return <div key={member.id} className="flex items-center justify-between gap-3 border-b border-black/5 pb-2"><div><p className="text-sm font-medium">{member.name}</p><p className="text-xs text-[#6E6E73]">{member.phone || 'No phone number'} · {member.branchName || member.branch}</p><p className="text-xs text-[#6E6E73]">Commission {fmtMoney(commission, 'KES')} + assistant compensation {fmtMoney(assistant, 'KES')}</p></div><div className="flex items-center gap-3"><p className="font-semibold text-sm">{fmtMoney(calculated, 'KES')}</p><Button size="sm" variant="secondary" onClick={() => openBreakdown(member)}><Search size={14} aria-hidden="true" />Open</Button></div></div>; })}</div><div className="flex justify-between border-t border-black/10 pt-3 text-sm font-semibold"><span>Payroll sheet total (rounded per person)</span><span>{fmtMoney(payrollStaff.reduce((sum, member) => sum + Math.round(totalUnpaidEarnings(member)), 0), 'KES')}</span></div></>}
       </Card>
 
-      {breakdownStaff && <Modal title={`${breakdownStaff.name} this-week unpaid earnings`} onClose={closeBreakdown} footer={<Button variant="secondary" onClick={closeBreakdown}>Close</Button>}>
+      {breakdownStaff && <Modal title={`${breakdownStaff.name} ${payrollSelection === 'last-week' ? 'last-week' : 'this-week'} unpaid earnings`} onClose={closeBreakdown} footer={<Button variant="secondary" onClick={closeBreakdown}>Close</Button>}>
         <div className="space-y-4">
           <p className="text-sm text-[#6E6E73]">Unpaid KES earnings from completed appointments for {payrollDateRange}. Already-paid earnings are excluded.</p>
           {breakdownLoading ? <LoadingState label="Loading unpaid earnings…" /> : breakdownError ? <p role="alert" className="text-sm text-amber-700">{breakdownError}</p> : !breakdownLines.length ? <p className="text-sm text-[#6E6E73]">No unpaid earnings were found in this period.</p> : <>
