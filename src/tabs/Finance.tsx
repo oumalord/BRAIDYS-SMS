@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CalendarDays, Download, Plus, Receipt, Search, Users } from 'lucide-react';
 import { Card, Button, Badge, Modal, Field, Input, Select, EmptyState, LoadingState, StatCard, toast } from '../components/ui';
 import { AppointmentsApi, AuthApi, DashboardApi, downloadCSV, ExpensesApi, PayrollApi, PayoutsApi, fmtMoney } from '../lib/api';
@@ -20,7 +20,7 @@ function nextSaturdayCalendarWeekStartInNairobi() {
   const target = new Date(Date.UTC(year, month - 1, day));
   const daysUntilSaturday = (6 - target.getUTCDay() + 7) % 7 || 7;
   target.setUTCDate(target.getUTCDate() + daysUntilSaturday);
-  return Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate()) - 3 * 60 * 60 * 1000;
+  return Date.UTC(target.getFullYear(), target.getMonth(), target.getDate()) - 3 * 60 * 60 * 1000;
 }
 
 function Finance() {
@@ -55,6 +55,7 @@ function Finance() {
   const [breakdown, setBreakdown] = useState<WeeklyStaffWorkReport | null>(null);
   const [breakdownLoading, setBreakdownLoading] = useState(false);
   const [breakdownError, setBreakdownError] = useState('');
+  const confirmedRolloverBatchRef = useRef<string>('');
 
   const loadPayroll = (period: 'last-week' | 'this-week' = payrollSelection) => {
     setPayrollLoading(true);
@@ -84,9 +85,12 @@ function Finance() {
   };
   useEffect(() => {
     load();
-    const refresh = window.setInterval(() => load(false), 15000);
+    const refresh = window.setInterval(() => {
+      load(false);
+      loadPayroll(payrollSelection);
+    }, 15000);
     return () => window.clearInterval(refresh);
-  }, [range]);
+  }, [range, payrollSelection]);
 
   useEffect(() => {
     const refreshAtWeekStart = () => loadPayroll();
@@ -282,6 +286,20 @@ function Finance() {
     ];
     downloadCSV(`braidy-salon-payroll-${dateKey(startDate)}-to-${dateKey(endDate)}.csv`, rows);
   };
+
+  useEffect(() => {
+    if (payrollSelection !== 'last-week' || !payrollPeriod) return;
+    const confirmedBatch = paystackBatches.find(batch =>
+      batch.status === 'success'
+      && batch.period === 'last-week'
+      && Number(batch.periodFrom || 0) === Number(payrollPeriod.from)
+      && Number(batch.periodTo || 0) === Number(payrollPeriod.to)
+    );
+    if (!confirmedBatch || confirmedRolloverBatchRef.current === confirmedBatch.id) return;
+    confirmedRolloverBatchRef.current = confirmedBatch.id;
+    setPayrollSelection('this-week');
+    loadPayroll('this-week');
+  }, [paystackBatches, payrollPeriod, payrollSelection]);
 
   return (
     <div className="space-y-6">

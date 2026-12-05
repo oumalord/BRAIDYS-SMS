@@ -266,6 +266,9 @@ export interface PaystackPayrollBatch {
   sentCount: number;
   failedCount: number;
   createdAt: number;
+  period?: 'current' | 'last-week' | 'this-week' | null;
+  periodFrom?: number;
+  periodTo?: number;
   transfers: { staffId: string; staffName: string; amountKES: number; status: string; reference: string; failureReason: string }[];
 }
 
