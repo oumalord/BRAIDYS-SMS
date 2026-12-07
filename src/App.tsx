@@ -44,6 +44,7 @@ const TABS: { key: TabKey; label: string; icon: any; roles: Role[] }[] = [
   { key: 'customers', label: 'Customers', icon: Contact, roles: ['owner', 'manager', 'admin'] },
   { key: 'pos', label: 'Point of Sale', icon: ShoppingCart, roles: ['owner', 'manager', 'receptionist', 'barber', 'admin'] },
   { key: 'finance', label: 'Finance', icon: DollarSign, roles: ['owner', 'admin'] },
+  { key: 'expenses', label: 'Expenses', icon: ReceiptText, roles: ['owner', 'admin'] },
   { key: 'reports', label: 'Reports', icon: BarChart3, roles: ['owner', 'manager', 'admin'] },
   { key: 'staff-performance', label: 'Staff Performance', icon: Activity, roles: ['owner', 'manager', 'admin'] },
   { key: 'ai', label: 'AI Assistant', icon: Sparkles, roles: ['owner', 'admin'] },
@@ -292,7 +293,7 @@ function App() {
                 {tab === 'customers' && <CustomersTab role={effectiveRole} />}
                 {tab === 'pos' && !attendanceLocked && <POS appointment={posAppointment} currentStaffId={account?.staffId} onSaleComplete={() => { setPosAppointment(undefined); toast('Sale completed and recorded.', 'success'); }} />}
                 {tab === 'finance' && <Finance />}
-                {tab === 'expenses' && <Expenses role={effectiveRole} branchId={selectedBranchId} />}
+                {tab === 'expenses' && ['owner', 'admin'].includes(effectiveRole) && <Expenses role={effectiveRole} branchId={selectedBranchId} />}
                 {tab === 'reports' && <Reports role={effectiveRole} />}
                 {tab === 'staff-performance' && <StaffPerformance />}
                 {tab === 'ai' && <AIAssistant />}

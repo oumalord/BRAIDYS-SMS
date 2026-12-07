@@ -1286,19 +1286,49 @@ export const handler = router({
   }],
   'GET /api/expenses': [async () => {
     const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
     const { items } = await db.list('expenses', { limit: 5000 });
-    return json({ items: (items as any[]).filter(item => !item.deletedAt && (context?.role === 'admin' || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
+    return json({ items: (items as any[]).filter(item => !item.deletedAt
+      && (context?.role === 'admin' || !context?.tenantId || !item.tenantId || item.tenantId === context.tenantId)
+      && (context?.role === 'admin' || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
   }],
   'POST /api/expenses': [async ({ body }) => {
     const context = currentContext();
-    if (!context) return error('Please log in.', 401);
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
     const description = String(body?.description || body?.note || body?.category || '').trim();
     const amount = Number(body?.amount || 0);
     if (!description || !Number.isFinite(amount) || amount <= 0) return error('Description and a positive amount are required', 400);
     const id = `expense-${randomBytes(8).toString('hex')}`;
-    const item = { id, tenantId: context.tenantId, branchId: context.branchId || '', description, category: body?.category || 'General', amount, date: body?.date || nairobiDateString(), createdAt: Date.now() };
+    const item = { id, tenantId: context.tenantId, branchId: context.branchId || '', description, note: String(body?.note || ''), category: body?.category || 'General', amount, date: body?.date || nairobiDateString(), createdAt: Date.now() };
     await db.add('expenses', [item]);
     return json({ item });
+  }],
+  'PUT /api/expenses/:id': [async ({ params, body }) => {
+    const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
+    const [existing] = await db.get('expenses', [params.id]);
+    if (!existing || existing.deletedAt || (context.role !== 'admin' && existing.tenantId && existing.tenantId !== context.tenantId)) return error('Expense not found', 404);
+    if (context.role !== 'admin' && context.branchId && existing.branchId && existing.branchId !== context.branchId) return error('This expense belongs to another branch', 403);
+    const category = String(body?.category || '').trim();
+    const note = String(body?.note || '').trim();
+    const description = String(body?.description || note || category).trim();
+    const amount = Number(body?.amount);
+    const date = String(body?.date || '');
+    if (!category || !description || !Number.isFinite(amount) || amount <= 0 || !nairobiDayRange(date)) return error('Enter a category, valid date, and amount greater than zero', 400);
+    const updated = { ...existing, category, note, description, amount, date, updatedAt: Date.now() };
+    await db.update('expenses', [{ id: existing.id, record: updated }]);
+    await audit('updated', 'expense', { id: existing.id, category, amount, date }, context.name);
+    return json({ item: updated });
+  }],
+  'DELETE /api/expenses/:id': [async ({ params }) => {
+    const context = currentContext();
+    if (!context || !['owner', 'admin'].includes(context.role)) return error('Owner or admin access is required', 403);
+    const [existing] = await db.get('expenses', [params.id]);
+    if (!existing || existing.deletedAt || (context.role !== 'admin' && existing.tenantId && existing.tenantId !== context.tenantId)) return error('Expense not found', 404);
+    if (context.role !== 'admin' && context.branchId && existing.branchId && existing.branchId !== context.branchId) return error('This expense belongs to another branch', 403);
+    await db.update('expenses', [{ id: existing.id, record: { ...existing, deletedAt: Date.now(), deletedBy: context.name } }]);
+    await audit('deleted', 'expense', { id: existing.id, category: existing.category, amount: existing.amount, date: existing.date }, context.name);
+    return json({ ok: true });
   }],
   'GET /api/payouts': [async () => {
     const context = currentContext();

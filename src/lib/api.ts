@@ -168,6 +168,7 @@ export const PosDraftsApi = {
 export const ExpensesApi = {
   list: (branchId?: string) => api.get(`/api/expenses${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''}`).then(r => r.data.items as Expense[]),
   create: (e: Partial<Expense> & { branchId?: string }) => api.post('/api/expenses', e).then(r => { invalidate('dashboard'); return r; }),
+  update: (id: string, e: Partial<Expense>) => api.put(`/api/expenses/${encodeURIComponent(id)}`, e).then(r => { invalidate('dashboard'); return r; }),
   remove: (id: string) => api.delete(`/api/expenses/${encodeURIComponent(id)}`).then(r => { invalidate('dashboard'); return r; }),
 };
 
