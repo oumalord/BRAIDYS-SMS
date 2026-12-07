@@ -17,6 +17,7 @@ export default function Expenses({ role, branchId }: { role: Role; branchId: str
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [form, setForm] = useState({ date: todayInNairobi(), category: 'Supplies', amount: '', note: '' });
 
   const load = () => {
@@ -30,9 +31,12 @@ export default function Expenses({ role, branchId }: { role: Role; branchId: str
   useEffect(load, [branchId]);
 
   const save = async () => {
+    setSaveError('');
     const amount = Number(form.amount);
     if (!form.date || !Number.isFinite(amount) || amount <= 0) {
-      toast('Choose a date and enter an amount greater than zero.', 'error');
+      const message = 'Choose a date and enter an amount greater than zero.';
+      setSaveError(message);
+      toast(message, 'error');
       return;
     }
     setSaving(true);
@@ -43,7 +47,9 @@ export default function Expenses({ role, branchId }: { role: Role; branchId: str
       setForm({ date: todayInNairobi(), category: 'Supplies', amount: '', note: '' });
       load();
     } catch (cause: any) {
-      toast(cause?.message || 'Could not record expense.', 'error');
+      const message = cause?.message || 'Could not record expense.';
+      setSaveError(message);
+      toast(message, 'error');
     } finally {
       setSaving(false);
     }
@@ -96,7 +102,7 @@ export default function Expenses({ role, branchId }: { role: Role; branchId: str
         )}
       </Card>
 
-      {open && <div className="contents"><Card className="p-5"><div className="mb-4"><h2 className="font-semibold">Record Expense</h2></div><div className="grid gap-4 sm:grid-cols-2"><Field label="Date" htmlFor="expense-date"><Input id="expense-date" type="date" value={form.date} onChange={event => setForm(current => ({ ...current, date: event.target.value }))} /></Field><Field label="Category" htmlFor="expense-category"><Select id="expense-category" value={form.category} onChange={event => setForm(current => ({ ...current, category: event.target.value }))}><option>Rent</option><option>Utilities</option><option>Supplies</option><option>Salaries</option><option>Marketing</option><option>Repairs</option><option>Transport</option><option>Other</option></Select></Field><Field label="Amount (KES)" htmlFor="expense-amount"><Input id="expense-amount" type="number" min="0" step="0.01" value={form.amount} onChange={event => setForm(current => ({ ...current, amount: event.target.value }))} /></Field><Field label="Note" htmlFor="expense-note"><Input id="expense-note" value={form.note} onChange={event => setForm(current => ({ ...current, note: event.target.value }))} placeholder="Optional description" /></Field></div><div className="mt-5 flex justify-end gap-2"><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save Expense'}</Button></div></Card></div>}
+      {open && <form className="contents" onSubmit={event => { event.preventDefault(); void save(); }}><Card className="p-5"><div className="mb-4"><h2 className="font-semibold">Record Expense</h2></div><div className="grid gap-4 sm:grid-cols-2"><Field label="Date" htmlFor="expense-date"><Input id="expense-date" type="date" value={form.date} onChange={event => setForm(current => ({ ...current, date: event.target.value }))} /></Field><Field label="Category" htmlFor="expense-category"><Select id="expense-category" value={form.category} onChange={event => setForm(current => ({ ...current, category: event.target.value }))}><option>Rent</option><option>Utilities</option><option>Supplies</option><option>Salaries</option><option>Marketing</option><option>Repairs</option><option>Transport</option><option>Other</option></Select></Field><Field label="Amount (KES)" htmlFor="expense-amount"><Input id="expense-amount" type="number" min="0" step="0.01" value={form.amount} onChange={event => setForm(current => ({ ...current, amount: event.target.value }))} /></Field><Field label="Note" htmlFor="expense-note"><Input id="expense-note" value={form.note} onChange={event => setForm(current => ({ ...current, note: event.target.value }))} placeholder="Optional description" /></Field></div>{saveError && <p role="alert" className="mt-4 text-sm text-[#b0201a]">{saveError}</p>}<div className="mt-5 flex justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save Expense'}</Button></div></Card></form>}
     </div>
   );
 }

@@ -1292,7 +1292,7 @@ export const handler = router({
   'POST /api/expenses': [async ({ body }) => {
     const context = currentContext();
     if (!context) return error('Please log in.', 401);
-    const description = String(body?.description || '').trim();
+    const description = String(body?.description || body?.note || body?.category || '').trim();
     const amount = Number(body?.amount || 0);
     if (!description || !Number.isFinite(amount) || amount <= 0) return error('Description and a positive amount are required', 400);
     const id = `expense-${randomBytes(8).toString('hex')}`;
