@@ -37,7 +37,7 @@ export default function Expenses({ role, branchId }: { role: Role; branchId: str
     }
     setSaving(true);
     try {
-      await ExpensesApi.create({ ...form, amount, branchId });
+      await ExpensesApi.create({ ...form, amount, description: form.note.trim() || form.category, branchId });
       toast('Expense recorded.', 'success');
       setOpen(false);
       setForm({ date: todayInNairobi(), category: 'Supplies', amount: '', note: '' });
