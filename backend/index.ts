@@ -1448,6 +1448,91 @@ export const handler = router({
     });
   }],
 
+  'GET /api/staff/me/earnings': [async () => {
+    const context = currentContext();
+    if (!context?.staffId || !['barber', 'receptionist'].includes(context.role)) return error('Only an employee can view their earnings', 403);
+    const data = await loadStaffEarningsData(context);
+    const now = Date.now();
+    const todayRange = nairobiDayRange(nairobiDateString());
+    const weekRange = currentSaturdayCalendarWeekRange(new Date(now));
+    const lastWeekRange = mostRecentSaturdayThroughFridayRange(new Date(now));
+    const fortnightFrom = weekRange.from - 7 * DAY;
+    const orderLines = calculateUnpaidStaffEarnings(data.orders, [], data.appointments, 0, Number.MAX_SAFE_INTEGER)
+      .filter(line => line.staffId === String(context.staffId) && line.currency === 'KES');
+    const appointmentLines = completedAppointmentStaffEarnings(
+      data.appointments, data.orders, String(context.staffId), 0, Number.MAX_SAFE_INTEGER,
+    ).filter(line => line.currency === 'KES');
+    const allLines = [...orderLines, ...appointmentLines];
+    const paidItems = data.payrollItems.length
+      ? paystackConfirmedPayoutItems(data.payoutItems, data.payrollItems)
+      : data.payoutItems.filter(item => !item.deletedAt);
+    const paidKeys = new Set(paidItems.map(item => String(item.itemKey || '')));
+    const ordersById = new Map(data.orders.map(order => [String(order.id), order]));
+    const appointmentsById = new Map(data.appointments.map(item => [String(item.id), item]));
+    const appointmentForLine = (line: any) => {
+      if (String(line.orderId).startsWith('appointment:')) {
+        return appointmentsById.get(String(line.orderId).slice('appointment:'.length));
+      }
+      const order = ordersById.get(String(line.orderId));
+      return appointmentsById.get(String(order?.appointmentId || ''));
+    };
+    const earningDate = (line: any) => {
+      const date = String(appointmentForLine(line)?.date || '');
+      const appointmentDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
+        ? Date.parse(`${date}T00:00:00+03:00`)
+        : Number.NaN;
+      return Number.isFinite(appointmentDate) ? appointmentDate : Number(line.createdAt || 0);
+    };
+    const inRange = (lines: any[], from: number, to: number) =>
+      lines.filter(line => earningDate(line) >= from && earningDate(line) < to);
+    const unpaid = (lines: any[]) => lines.filter(line => !paidKeys.has(line.itemKey));
+    const total = (lines: any[], role?: 'commission' | 'assistant') =>
+      lines.filter(line => !role || line.role === role).reduce((sum, line) => sum + Number(line.amount || 0), 0);
+    const todayLines = allLines.filter(line =>
+      Number(line.createdAt || 0) >= (todayRange?.from || 0)
+      && Number(line.createdAt || 0) < (todayRange?.to || now + 1));
+    const weekLines = inRange(allLines, weekRange.from, Math.min(weekRange.to, now + 1));
+    const lastWeekLines = unpaid(inRange(allLines, lastWeekRange.from, lastWeekRange.to));
+    const fortnightLines = unpaid(inRange(allLines, fortnightFrom, Math.min(weekRange.to, now + 1)));
+    const describeWork = (line: any) => {
+      const appointment = appointmentForLine(line);
+      const order = ordersById.get(String(line.orderId));
+      return {
+        serviceName: line.serviceName,
+        customerName: order?.customerName || appointment?.customerName || 'Customer',
+        appointmentDate: appointment?.date || null,
+        appointmentTime: appointment?.time || null,
+        appointmentId: appointment?.id || null,
+        cardNumber: appointment?.cardNumber || null,
+        createdAt: line.createdAt,
+        role: line.role,
+        amount: line.amount,
+      };
+    };
+    const completedWork = weekLines.filter(line => line.amount > 0).map(describeWork);
+    const lastWeekWork = lastWeekLines.filter(line => line.amount > 0).map(describeWork);
+    const paidHistory = allLines.filter(line => paidKeys.has(line.itemKey) && line.amount > 0).map(line => ({
+      serviceName: line.serviceName,
+      createdAt: line.createdAt,
+      paidAt: Number(paidItems.find(item => String(item.itemKey || '') === line.itemKey)?.paidAt || 0) || undefined,
+      role: line.role,
+      amount: line.amount,
+    })).sort((first, second) => second.createdAt - first.createdAt);
+    const earnings = (lines: any[]) => ({
+      commission: total(lines, 'commission'),
+      assistant: total(lines, 'assistant'),
+      total: total(lines),
+    });
+    return json({
+      today: earnings(todayLines),
+      week: earnings(weekLines),
+      lastWeek: { ...earnings(lastWeekLines), period: lastWeekRange },
+      lastWeekWork,
+      fortnight: earnings(fortnightLines),
+      completedWork,
+      paidHistory,
+    });
+  }],
   'GET /api/payroll/staff': [async ({ query }) => {
     const context = currentContext();
     if (!context) return error('Please log in.', 401);
