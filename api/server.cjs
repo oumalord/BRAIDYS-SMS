@@ -29977,8 +29977,8 @@ function currentSaturdayCalendarWeekRange(date = /* @__PURE__ */ new Date()) {
   const currentSaturday = new Date(today);
   const daysSinceSaturday = (today.getUTCDay() + 1) % 7;
   currentSaturday.setUTCDate(today.getUTCDate() - daysSinceSaturday);
-  const from = Date.UTC(currentSaturday.getUTCFullYear(), currentSaturday.getUTCMonth(), currentSaturday.getUTCDate()) - 3 * 60 * 60 * 1e3 + 60 * 1e3;
-  return { from, to: from + 7 * 24 * 60 * 60 * 1e3 - 60 * 1e3 };
+  const from = Date.UTC(currentSaturday.getUTCFullYear(), currentSaturday.getUTCMonth(), currentSaturday.getUTCDate()) - 3 * 60 * 60 * 1e3;
+  return { from, to: from + 7 * 24 * 60 * 60 * 1e3 };
 }
 function calculateUnpaidStaffEarnings(orders, payoutItems, appointments, from, to, payrollItems = []) {
   const activePayoutItems = payrollItems.length ? paystackConfirmedPayoutItems(payoutItems, payrollItems) : payoutItems.filter((item) => !item.deletedAt);
@@ -31303,7 +31303,7 @@ New temporary password: ${newPassword}`, account.id);
     const payrollContext = context.role === "owner" ? { ...context, branchId: requestedBranchId || void 0 } : context;
     const data = await loadStaffEarningsData(payrollContext);
     const period = String(query.period || "current");
-    const range = period === "last-week" ? mostRecentSaturdayThroughFridayRange() : period === "this-week" ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
+    const range = period === "last-week" ? mostRecentSaturdayThroughFridayRange() : currentSaturdayCalendarWeekRange();
     const orderLines = calculateUnpaidStaffEarnings(data.orders, data.payoutItems, data.appointments, range.from, range.to, data.payrollItems).filter((line) => line.currency === "KES");
     const appointmentLines = data.staff.flatMap((member) => completedAppointmentStaffEarnings(
       data.appointments,
@@ -31469,7 +31469,7 @@ New temporary password: ${newPassword}`, account.id);
     if (requestedIds.length > 100) return error("Paystack bulk transfers support up to 100 recipients per batch.", 400);
     const period = String(body?.period || "current");
     if (period !== "current" && period !== "last-week" && period !== "this-week") return error("Choose a valid payroll period.", 400);
-    const { from, to } = period === "last-week" ? mostRecentSaturdayThroughFridayRange() : period === "this-week" ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
+    const { from, to } = period === "last-week" ? mostRecentSaturdayThroughFridayRange() : currentSaturdayCalendarWeekRange();
     const [{ items: staffRows }, { items: orders }, { items: payoutItems }, { items: appointments }, { items: payrollItems }] = await Promise.all([
       db.list("staff", { limit: 2e3 }),
       db.list("orders", { limit: 5e3 }),

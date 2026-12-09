@@ -1544,7 +1544,7 @@ export const handler = router({
     const period = String(query.period || 'current');
     const range = period === 'last-week'
       ? mostRecentSaturdayThroughFridayRange()
-      : period === 'this-week' ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
+      : currentSaturdayCalendarWeekRange();
     const orderLines = calculateUnpaidStaffEarnings(data.orders, data.payoutItems, data.appointments, range.from, range.to, data.payrollItems)
       .filter(line => line.currency === 'KES');
     const appointmentLines = data.staff.flatMap(member => completedAppointmentStaffEarnings(
@@ -1695,7 +1695,7 @@ export const handler = router({
     const period = String(body?.period || 'current');
     if (period !== 'current' && period !== 'last-week' && period !== 'this-week') return error('Choose a valid payroll period.', 400);
     const { from, to } = period === 'last-week' ? mostRecentSaturdayThroughFridayRange()
-      : period === 'this-week' ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
+      : currentSaturdayCalendarWeekRange();
     const [{ items: staffRows }, { items: orders }, { items: payoutItems }, { items: appointments }, { items: payrollItems }] = await Promise.all([
       db.list('staff', { limit: 2000 }), db.list('orders', { limit: 5000 }), db.list('payout_items', { limit: 10000 }),
       db.list('appointments', { limit: 5000 }), db.list('payroll_items', { limit: 5000 }),

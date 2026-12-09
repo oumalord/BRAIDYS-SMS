@@ -37,7 +37,7 @@ function Finance() {
   const [paystackBatches, setPaystackBatches] = useState<PaystackPayrollBatch[]>([]);
   const [staff, setStaff] = useState<Staff[]>([]);
   const [payrollPeriod, setPayrollPeriod] = useState<{ from: number; to: number } | null>(null);
-  const [payrollSelection, setPayrollSelection] = useState<'last-week' | 'this-week'>('last-week');
+  const [payrollSelection, setPayrollSelection] = useState<'last-week' | 'this-week'>('this-week');
   const [payrollLoading, setPayrollLoading] = useState(true);
   const [payrollError, setPayrollError] = useState('');
   const [paystackConfigured, setPaystackConfigured] = useState(false);

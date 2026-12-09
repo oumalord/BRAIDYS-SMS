@@ -58,10 +58,18 @@ test('current payment week includes all of Saturday through Friday regardless of
   const beforeCutoff = currentSaturdayCalendarWeekRange(new Date('2026-11-28T16:59:00+03:00'));
   const afterCutoff = currentSaturdayCalendarWeekRange(new Date('2026-11-28T17:01:00+03:00'));
 
-  assert.equal(new Date(beforeCutoff.from).toISOString(), '2026-11-27T21:01:00.000Z');
+  assert.equal(new Date(beforeCutoff.from).toISOString(), '2026-11-27T21:00:00.000Z');
   assert.equal(new Date(beforeCutoff.to).toISOString(), '2026-12-04T21:00:00.000Z');
   assert.equal(beforeCutoff.from, afterCutoff.from);
   assert.equal(beforeCutoff.to, afterCutoff.to);
+
+  const appointment = { id: 'saturday-appointment', date: '2026-11-28', status: 'completed', staffId: 'stylist' };
+  const order = orderAt(new Date('2026-11-28T10:00:00+03:00').getTime(), {
+    staffId: 'stylist', commission: 500,
+  }, { id: 'saturday-order', appointmentId: appointment.id });
+  const lines = calculateUnpaidStaffEarnings([order], [], [appointment], beforeCutoff.from, beforeCutoff.to);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].amount, 500);
 });
 
 test('earnings week changes at Saturday 17:00 in Nairobi', () => {
