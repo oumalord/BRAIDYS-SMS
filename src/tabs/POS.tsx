@@ -209,6 +209,9 @@ function POS({ onSaleComplete, appointment, currentStaffId }: { onSaleComplete: 
       setReceipt({ ...data, customerName: selectedCustomer?.name || 'Walk-in Customer', items: cart, paymentMethod });
       setCart([]); setDiscountPct(0); setCustomerId(''); setPromoCode(''); setRedeemPoints(0); setShowPay(false); paymentReferenceRef.current = '';
       PosDraftsApi.clear(appointment?.id).catch(() => undefined); setHasDraft(false);
+      window.dispatchEvent(new CustomEvent('braidys:appointment-completed', {
+        detail: { appointmentId: appointment?.id || null },
+      }));
       onSaleComplete();
     } catch (err: any) {
       console.error('Checkout error:', err);

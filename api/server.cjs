@@ -29805,6 +29805,57 @@ function staffCommission(item, staffId) {
   if (String(item.thirdStaffId || "") === String(staffId)) return Number(item.thirdStaffCommission ?? serviceCommissionAtRate(item)) || 0;
   return 0;
 }
+function calculateReportStaffEarnings(orders, appointments, staff) {
+  const staffById = new Map(staff.map((member) => [String(member.id), member]));
+  const appointmentsById = new Map(appointments.map((appointment) => [String(appointment.id), appointment]));
+  const earnings = /* @__PURE__ */ new Map();
+  const add = (staffId, currency, values) => {
+    if (!staffId || !staffById.has(String(staffId))) return;
+    const id = String(staffId);
+    const key = `${id}|${currency}`;
+    const member = staffById.get(id);
+    const entry = earnings.get(key) || {
+      staffId: id,
+      name: member?.name || "Unknown",
+      currency,
+      revenue: 0,
+      commission: 0,
+      assistantEarnings: 0,
+      helperDeductions: 0,
+      count: 0
+    };
+    entry.revenue += values.revenue || 0;
+    entry.commission += values.commission || 0;
+    entry.assistantEarnings += values.assistantEarnings || 0;
+    entry.helperDeductions += values.helperDeductions || 0;
+    entry.count += values.count || 0;
+    earnings.set(key, entry);
+  };
+  for (const member of staff) add(member.id, "KES", {});
+  for (const order of orders) {
+    const appointment = appointmentsById.get(String(order.appointmentId || ""));
+    for (const item of Array.isArray(order.items) ? order.items : []) {
+      if (item.type !== "service") continue;
+      const currency = item.currency === "USD" ? "USD" : "KES";
+      const revenue = Number(item.lineTotalAfterDiscount ?? Number(item.price || 0) * Number(item.qty || 1));
+      const quantity = Number(item.qty || 1);
+      const primaryStaffId = item.staffId || appointment?.staffId;
+      const staffIds = Array.from(new Set([primaryStaffId, item.coStaffId, item.thirdStaffId].filter(Boolean)));
+      const assistantFee = Math.max(0, Number(item.assistantPayment || item.helperDeduction || 0));
+      const commissionItem = primaryStaffId === item.staffId ? item : { ...item, staffId: primaryStaffId };
+      for (const staffId of staffIds) {
+        add(staffId, currency, {
+          revenue,
+          commission: staffCommission(commissionItem, staffId),
+          helperDeductions: String(staffId) === String(primaryStaffId || "") ? assistantFee : 0,
+          count: quantity
+        });
+      }
+      if (item.helperStaffId) add(item.helperStaffId, currency, { assistantEarnings: assistantFee, count: quantity });
+    }
+  }
+  return Array.from(earnings.values());
+}
 function confirmedPaystackItemKeys(payrollItems) {
   return new Set(payrollItems.filter((item) => item.provider === "paystack" && item.status === "success").flatMap((item) => {
     const itemKeys = Array.isArray(item.itemKeys) ? item.itemKeys : [];
@@ -29812,17 +29863,22 @@ function confirmedPaystackItemKeys(payrollItems) {
     return [...itemKeys, ...earningKeys].map(String).filter(Boolean);
   }));
 }
-function completedAppointmentStaffEarnings(appointments, orders, staffId, from, to) {
+function completedAppointmentStaffEarnings(appointments, orders, staffId, from, to, payoutItems = [], payrollItems = []) {
   const orderedAppointments = new Set(orders.filter((order) => !order.deletedAt && order.appointmentId).map((order) => String(order.appointmentId)));
+  const activePayoutItems = payrollItems.length ? paystackConfirmedPayoutItems(payoutItems, payrollItems) : payoutItems.filter((item) => !item.deletedAt);
+  const paidKeys = /* @__PURE__ */ new Set([
+    ...activePayoutItems.map((item) => String(item.itemKey || "")).filter(Boolean),
+    ...confirmedPaystackItemKeys(payrollItems)
+  ]);
   const lines = [];
   for (const appointment of appointments) {
-    const appointmentId = String(appointment.id || "");
-    if (!appointmentId || appointment.deletedAt || String(appointment.status || "").toLowerCase() !== "completed" || orderedAppointments.has(appointmentId)) continue;
+    const appointmentId2 = String(appointment.id || "");
+    if (!appointmentId2 || appointment.deletedAt || String(appointment.status || "").toLowerCase() !== "completed" || orderedAppointments.has(appointmentId2)) continue;
     const date = String(appointment.date || "");
-    const time = String(appointment.time || "12:00");
-    const scheduledAt = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T${time}:00+03:00`) : Number.NaN;
-    const completedAt = Number(appointment.completedAt || appointment.updatedAt) || (Number.isFinite(scheduledAt) ? scheduledAt : Number(appointment.createdAt || 0));
-    if (completedAt < from || completedAt >= to) continue;
+    const appointmentDateStart = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00+03:00`) : Number.NaN;
+    const completedAt = Number(appointment.completedAt || appointment.updatedAt) || Number(appointment.createdAt || 0);
+    const earningDate = Number.isFinite(appointmentDateStart) ? appointmentDateStart : completedAt;
+    if (earningDate < from || earningDate >= to) continue;
     const serviceItems = Array.isArray(appointment.items) && appointment.items.length ? appointment.items : [{ name: appointment.serviceName, price: appointment.price, currency: appointment.currency, staffId: appointment.staffId }];
     for (const [index, item] of serviceItems.entries()) {
       if (item.type && item.type !== "service") continue;
@@ -29835,10 +29891,11 @@ function completedAppointmentStaffEarnings(appointments, orders, staffId, from, 
       const commissionBase = Math.max(0, Number(item.commissionBase ?? revenue - productCost - helperDeduction) || 0);
       const role = String(item.helperStaffId || "") === staffId ? "assistant" : "commission";
       const amount = role === "assistant" ? helperDeduction : staffCommission(earningItem, staffId);
-      if (amount <= 0) continue;
+      const itemKey = `appointment:${appointmentId2}:${index}:${role}`;
+      if (amount <= 0 || paidKeys.has(itemKey)) continue;
       lines.push({
-        itemKey: `appointment:${appointmentId}:${index}:${role}`,
-        orderId: `appointment:${appointmentId}`,
+        itemKey,
+        orderId: `appointment:${appointmentId2}`,
         staffId,
         serviceName: String(item.name || item.serviceName || appointment.serviceName || "Service"),
         role,
@@ -29873,7 +29930,42 @@ function currentSundayThroughNowRange(date = /* @__PURE__ */ new Date()) {
   const from = Date.UTC(currentSunday.getUTCFullYear(), currentSunday.getUTCMonth(), currentSunday.getUTCDate()) - 3 * 60 * 60 * 1e3;
   return { from, to: date.getTime() + 1 };
 }
+function mostRecentSaturdayThroughFridayRange(date = /* @__PURE__ */ new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(date);
+  const part = (type) => Number(parts.find((value) => value.type === type)?.value);
+  const today = new Date(Date.UTC(part("year"), part("month") - 1, part("day")));
+  const latestSaturday = new Date(today);
+  const daysSinceSaturday = (today.getUTCDay() + 1) % 7;
+  latestSaturday.setUTCDate(today.getUTCDate() - daysSinceSaturday);
+  const previousSaturday = new Date(latestSaturday);
+  previousSaturday.setUTCDate(latestSaturday.getUTCDate() - 7);
+  const nairobiMidnight = (day) => Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()) - 3 * 60 * 60 * 1e3;
+  return { from: nairobiMidnight(previousSaturday), to: nairobiMidnight(latestSaturday) };
+}
 function currentSaturdayThroughFridayRange(date = /* @__PURE__ */ new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Nairobi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date);
+  const part = (type) => Number(parts.find((value) => value.type === type)?.value);
+  const today = new Date(Date.UTC(part("year"), part("month") - 1, part("day")));
+  const currentSaturday = new Date(today);
+  const daysSinceSaturday = (today.getUTCDay() + 1) % 7;
+  currentSaturday.setUTCDate(today.getUTCDate() - daysSinceSaturday);
+  if (today.getUTCDay() === 6 && part("hour") < 17) currentSaturday.setUTCDate(currentSaturday.getUTCDate() - 7);
+  const from = Date.UTC(currentSaturday.getUTCFullYear(), currentSaturday.getUTCMonth(), currentSaturday.getUTCDate()) - 3 * 60 * 60 * 1e3 + 17 * 60 * 60 * 1e3;
+  return { from, to: from + 7 * 24 * 60 * 60 * 1e3 };
+}
+function currentSaturdayCalendarWeekRange(date = /* @__PURE__ */ new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Nairobi",
     year: "numeric",
@@ -29885,11 +29977,12 @@ function currentSaturdayThroughFridayRange(date = /* @__PURE__ */ new Date()) {
   const currentSaturday = new Date(today);
   const daysSinceSaturday = (today.getUTCDay() + 1) % 7;
   currentSaturday.setUTCDate(today.getUTCDate() - daysSinceSaturday);
-  const from = Date.UTC(currentSaturday.getUTCFullYear(), currentSaturday.getUTCMonth(), currentSaturday.getUTCDate()) - 3 * 60 * 60 * 1e3;
-  return { from, to: from + 7 * 24 * 60 * 60 * 1e3 };
+  const from = Date.UTC(currentSaturday.getUTCFullYear(), currentSaturday.getUTCMonth(), currentSaturday.getUTCDate()) - 3 * 60 * 60 * 1e3 + 60 * 1e3;
+  return { from, to: from + 7 * 24 * 60 * 60 * 1e3 - 60 * 1e3 };
 }
 function calculateUnpaidStaffEarnings(orders, payoutItems, appointments, from, to, payrollItems = []) {
-  const activePayoutKeys = new Set(payoutItems.filter((item) => !item.deletedAt).map((item) => String(item.itemKey || "")).filter(Boolean));
+  const activePayoutItems = payrollItems.length ? paystackConfirmedPayoutItems(payoutItems, payrollItems) : payoutItems.filter((item) => !item.deletedAt);
+  const activePayoutKeys = new Set(activePayoutItems.map((item) => String(item.itemKey || "")).filter(Boolean));
   const paidKeys = /* @__PURE__ */ new Set([...activePayoutKeys, ...confirmedPaystackItemKeys(payrollItems)]);
   const appointmentsById = new Map(appointments.map((appointment) => [String(appointment.id), appointment]));
   const lines = [];
@@ -30709,10 +30802,10 @@ New temporary password: ${newPassword}`, account.id);
     if (!Number.isFinite(manualDiscountPct) || manualDiscountPct < 0 || manualDiscountPct > 100) return error("Discount must be between 0 and 100 percent", 400);
     const paymentMethod = String(body?.paymentMethod || "Cash");
     if (!["Cash", "Card", "M-Pesa"].includes(paymentMethod)) return error("Choose a valid payment method", 400);
-    const appointmentId = String(body?.appointmentId || "").trim();
+    const appointmentId2 = String(body?.appointmentId || "").trim();
     let appointment = null;
-    if (appointmentId) {
-      [appointment] = await db.get("appointments", [appointmentId]);
+    if (appointmentId2) {
+      [appointment] = await db.get("appointments", [appointmentId2]);
       if (!appointment || appointment.deletedAt || !contextIncludesRecord(appointment, context) || context.branchId && appointment.branchId && appointment.branchId !== context.branchId) return error("Appointment not found in this salon or branch", 404);
       if (["cancelled", "no-show"].includes(String(appointment.status))) return error("A cancelled or no-show appointment cannot be completed", 409);
       if (appointment.status === "completed") return error("This appointment is already completed", 409);
@@ -30721,7 +30814,7 @@ New temporary password: ${newPassword}`, account.id);
         if (!assignedStaffIds.some((staffId) => String(staffId || "") === String(context.staffId || ""))) return error("You can only complete appointments assigned to you", 403);
       }
       const { items: orders } = await db.list("orders", { limit: 1e4 });
-      if (orders.some((order2) => !order2.deletedAt && String(order2.appointmentId || "") === appointmentId)) return error("A sale has already been recorded for this appointment", 409);
+      if (orders.some((order2) => !order2.deletedAt && String(order2.appointmentId || "") === appointmentId2)) return error("A sale has already been recorded for this appointment", 409);
     }
     const customerId = String(appointment?.customerId || body?.customerId || "").trim();
     let customer = null;
@@ -30849,7 +30942,7 @@ New temporary password: ${newPassword}`, account.id);
       id,
       tenantId: context.tenantId,
       branchId: context.branchId || appointment?.branchId || "",
-      appointmentId: appointmentId || null,
+      appointmentId: appointmentId2 || null,
       customerId: customer?.id || null,
       customerName: customer?.name || appointment?.customerName || String(body?.customerName || "Walk-in Customer"),
       items: normalizedItems,
@@ -30880,9 +30973,9 @@ New temporary password: ${newPassword}`, account.id);
       await db.update("customers", [{ id: customer.id, record: updatedCustomer }]);
     }
     if (appointment) {
-      await db.update("appointments", [{ id: appointmentId, record: { ...appointment, status: "completed", paymentCompleted: true, completedAt: now, completedBy: context.name, completedOrderId: id } }]);
+      await db.update("appointments", [{ id: appointmentId2, record: { ...appointment, status: "completed", paymentCompleted: true, completedAt: now, completedBy: context.name, completedOrderId: id } }]);
     }
-    await audit("checkout", "order", { id, appointmentId: appointmentId || null, totalByCurrency, paymentMethod }, context.name);
+    await audit("checkout", "order", { id, appointmentId: appointmentId2 || null, totalByCurrency, paymentMethod }, context.name);
     return json({ id, item: order, totalByCurrency, createdAt: now });
   }],
   "PUT /api/orders/:id/completion": [async ({ params, body }) => {
@@ -30939,19 +31032,47 @@ New temporary password: ${newPassword}`, account.id);
   }],
   "GET /api/expenses": [async () => {
     const context = currentContext();
+    if (!context || !["owner", "admin"].includes(context.role)) return error("Owner or admin access is required", 403);
     const { items } = await db.list("expenses", { limit: 5e3 });
-    return json({ items: items.filter((item) => !item.deletedAt && (context?.role === "admin" || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
+    return json({ items: items.filter((item) => !item.deletedAt && (context?.role === "admin" || !context?.tenantId || !item.tenantId || item.tenantId === context.tenantId) && (context?.role === "admin" || !context?.branchId || !item.branchId || item.branchId === context.branchId)) });
   }],
   "POST /api/expenses": [async ({ body }) => {
     const context = currentContext();
-    if (!context) return error("Please log in.", 401);
-    const description = String(body?.description || "").trim();
+    if (!context || !["owner", "admin"].includes(context.role)) return error("Owner or admin access is required", 403);
+    const description = String(body?.description || body?.note || body?.category || "").trim();
     const amount = Number(body?.amount || 0);
     if (!description || !Number.isFinite(amount) || amount <= 0) return error("Description and a positive amount are required", 400);
     const id = `expense-${(0, import_node_crypto3.randomBytes)(8).toString("hex")}`;
-    const item = { id, tenantId: context.tenantId, branchId: context.branchId || "", description, category: body?.category || "General", amount, date: body?.date || nairobiDateString(), createdAt: Date.now() };
+    const item = { id, tenantId: context.tenantId, branchId: context.branchId || "", description, note: String(body?.note || ""), category: body?.category || "General", amount, date: body?.date || nairobiDateString(), createdAt: Date.now() };
     await db.add("expenses", [item]);
     return json({ item });
+  }],
+  "PUT /api/expenses/:id": [async ({ params, body }) => {
+    const context = currentContext();
+    if (!context || !["owner", "admin"].includes(context.role)) return error("Owner or admin access is required", 403);
+    const [existing] = await db.get("expenses", [params.id]);
+    if (!existing || existing.deletedAt || context.role !== "admin" && existing.tenantId && existing.tenantId !== context.tenantId) return error("Expense not found", 404);
+    if (context.role !== "admin" && context.branchId && existing.branchId && existing.branchId !== context.branchId) return error("This expense belongs to another branch", 403);
+    const category = String(body?.category || "").trim();
+    const note = String(body?.note || "").trim();
+    const description = String(body?.description || note || category).trim();
+    const amount = Number(body?.amount);
+    const date = String(body?.date || "");
+    if (!category || !description || !Number.isFinite(amount) || amount <= 0 || !nairobiDayRange(date)) return error("Enter a category, valid date, and amount greater than zero", 400);
+    const updated = { ...existing, category, note, description, amount, date, updatedAt: Date.now() };
+    await db.update("expenses", [{ id: existing.id, record: updated }]);
+    await audit("updated", "expense", { id: existing.id, category, amount, date }, context.name);
+    return json({ item: updated });
+  }],
+  "DELETE /api/expenses/:id": [async ({ params }) => {
+    const context = currentContext();
+    if (!context || !["owner", "admin"].includes(context.role)) return error("Owner or admin access is required", 403);
+    const [existing] = await db.get("expenses", [params.id]);
+    if (!existing || existing.deletedAt || context.role !== "admin" && existing.tenantId && existing.tenantId !== context.tenantId) return error("Expense not found", 404);
+    if (context.role !== "admin" && context.branchId && existing.branchId && existing.branchId !== context.branchId) return error("This expense belongs to another branch", 403);
+    await db.update("expenses", [{ id: existing.id, record: { ...existing, deletedAt: Date.now(), deletedBy: context.name } }]);
+    await audit("deleted", "expense", { id: existing.id, category: existing.category, amount: existing.amount, date: existing.date }, context.name);
+    return json({ ok: true });
   }],
   "GET /api/payouts": [async () => {
     const context = currentContext();
@@ -30960,26 +31081,26 @@ New temporary password: ${newPassword}`, account.id);
   }],
   "GET /api/pos-drafts": [async ({ query }) => {
     const context = currentContext();
-    const appointmentId = String(query.appointmentId || "").trim();
+    const appointmentId2 = String(query.appointmentId || "").trim();
     const { items } = await db.list("pos_drafts", { limit: 5e3 });
-    const item = items.find((draft) => !draft.deletedAt && (!appointmentId || String(draft.appointmentId || "") === appointmentId) && (context?.role === "admin" || !context?.branchId || !draft.branchId || draft.branchId === context.branchId));
+    const item = items.find((draft) => !draft.deletedAt && (!appointmentId2 || String(draft.appointmentId || "") === appointmentId2) && (context?.role === "admin" || !context?.branchId || !draft.branchId || draft.branchId === context.branchId));
     return json({ item: item || null });
   }],
   "POST /api/pos-drafts": [async ({ body }) => {
     const context = currentContext();
     if (!context) return error("Please log in.", 401);
-    const appointmentId = String(body?.appointmentId || "").trim();
+    const appointmentId2 = String(body?.appointmentId || "").trim();
     const { items } = await db.list("pos_drafts", { limit: 5e3 });
-    const existing = items.find((draft) => !draft.deletedAt && String(draft.appointmentId || "") === appointmentId);
-    const item = { ...existing || {}, id: existing?.id || `draft-${(0, import_node_crypto3.randomBytes)(8).toString("hex")}`, tenantId: context.tenantId, branchId: context.branchId || "", appointmentId, cart: Array.isArray(body?.cart) ? body.cart : [], customerId: body?.customerId || null, discountPct: body?.discountPct || 0, promoCode: body?.promoCode || "", redeemPoints: body?.redeemPoints || 0, paymentMethod: body?.paymentMethod || "Cash", updatedAt: Date.now(), createdAt: existing?.createdAt || Date.now() };
+    const existing = items.find((draft) => !draft.deletedAt && String(draft.appointmentId || "") === appointmentId2);
+    const item = { ...existing || {}, id: existing?.id || `draft-${(0, import_node_crypto3.randomBytes)(8).toString("hex")}`, tenantId: context.tenantId, branchId: context.branchId || "", appointmentId: appointmentId2, cart: Array.isArray(body?.cart) ? body.cart : [], customerId: body?.customerId || null, discountPct: body?.discountPct || 0, promoCode: body?.promoCode || "", redeemPoints: body?.redeemPoints || 0, paymentMethod: body?.paymentMethod || "Cash", updatedAt: Date.now(), createdAt: existing?.createdAt || Date.now() };
     if (existing) await db.update("pos_drafts", [{ id: existing.id, record: item }]);
     else await db.add("pos_drafts", [item]);
     return json({ item });
   }],
   "DELETE /api/pos-drafts": [async ({ query }) => {
-    const appointmentId = String(query.appointmentId || "").trim();
+    const appointmentId2 = String(query.appointmentId || "").trim();
     const { items } = await db.list("pos_drafts", { limit: 5e3 });
-    const matches = items.filter((draft) => !draft.deletedAt && (!appointmentId || String(draft.appointmentId || "") === appointmentId));
+    const matches = items.filter((draft) => !draft.deletedAt && (!appointmentId2 || String(draft.appointmentId || "") === appointmentId2));
     for (const draft of matches) await db.update("pos_drafts", [{ id: draft.id, record: { ...draft, deletedAt: Date.now() } }]);
     return json({ ok: true });
   }],
@@ -31041,10 +31162,10 @@ New temporary password: ${newPassword}`, account.id);
         }),
         signal: AbortSignal.timeout(15e3)
       });
-      const pushBody = await pushResponse.json();
-      if (!pushResponse.ok || !pushBody.CheckoutRequestID) throw new Error(pushBody.errorMessage || pushBody.ResponseDescription || "Safaricom rejected the STK push");
+      const result = await pushResponse.json().catch(() => ({}));
+      if (!pushResponse.ok || !result.CheckoutRequestID) throw new Error(result.errorMessage || result.ResponseDescription || "Safaricom rejected the STK push");
       const [stored] = await db.get("mpesa_transactions", [transactionId]);
-      await db.update("mpesa_transactions", [{ id: transactionId, record: { ...stored, checkoutRequestId: pushBody.CheckoutRequestID, merchantRequestId: pushBody.MerchantRequestID || null, providerResponse: pushBody } }]);
+      await db.update("mpesa_transactions", [{ id: transactionId, record: { ...stored, checkoutRequestId: result.CheckoutRequestID, merchantRequestId: result.MerchantRequestID || null, providerResponse: result } }]);
       await audit("created", "mpesa_transaction", { id: transactionId, amountKES, purpose: transaction.purpose, referenceId: transaction.referenceId }, context.name);
       return json({ id: transactionId, status: "pending" });
     } catch (cause) {
@@ -31055,13 +31176,12 @@ New temporary password: ${newPassword}`, account.id);
   }],
   "GET /api/mpesa/status/:id": [async ({ params }) => {
     const context = currentContext();
-    if (!context) return error("Please log in.", 401);
     const [transaction] = await db.get("mpesa_transactions", [params.id]);
     if (!transaction || transaction.deletedAt) return error("Transaction not found", 404);
     if (!["owner", "admin"].includes(context.role) && transaction.initiatedByAccountId !== context.accountId) return error("This payment belongs to another staff member", 403);
     return json({ id: transaction.id, status: transaction.status, mpesaReceiptNumber: transaction.mpesaReceiptNumber || null, failureReason: transaction.failureReason || null, amountKES: transaction.amountKES, phone: transaction.phone });
   }],
-  "POST /api/mpesa/callback": [async ({ body }) => {
+  "POST /api/mpesa/callback": [async ({ body, headers, rawBody }) => {
     const callback = body?.Body?.stkCallback;
     if (!callback?.CheckoutRequestID) return json({ ok: true });
     const callbackContext = { accountId: "system-mpesa-callback", tenantId: "", salonName: "", role: "admin", name: "M-Pesa callback" };
@@ -31083,66 +31203,18 @@ New temporary password: ${newPassword}`, account.id);
         completedAt: Date.now(),
         callbackResultCode: Number(callback.ResultCode)
       } }]);
-      return json({ ok: true });
+      const [{ items: updatedItems }, [batch]] = await Promise.all([
+        db.list("payroll_items", { limit: 5e3 }),
+        db.get("payroll_batches", [transaction.batchId])
+      ]);
+      const batchItems = updatedItems.filter((record) => record.provider === transaction.provider && record.batchId === transaction.batchId);
+      const terminal = batchItems.every((record) => ["success", "failed", "reversed", "review"].includes(record.status));
+      const hasSuccess = batchItems.some((record) => record.status === "success");
+      const failedCount = batchItems.filter((record) => ["failed", "reversed", "review"].includes(record.status)).length;
+      const batchStatus = batchItems.every((record) => record.status === "success") ? "success" : terminal ? hasSuccess ? "partial" : "failed" : hasSuccess || failedCount ? "partial" : "pending";
+      if (batch) await db.update("payroll_batches", [{ id: batch.id, record: { ...batch, status: batchStatus, sentCount: batchItems.filter((record) => record.status === "success").length, failedCount, updatedAt: Date.now() } }]);
+      return json({ received: true });
     });
-  }],
-  "GET /api/appointments/staff-weekly": [async ({ query }) => {
-    const context = currentContext();
-    if (!context || !["owner", "manager", "admin"].includes(context.role)) return error("Only salon management can view staff commission distributions", 403);
-    const staffId = String(query.staffId || "").trim();
-    if (!staffId) return error("Choose a staff member to view their work", 400);
-    const date = String(query.date || "");
-    const anchor = date ? /* @__PURE__ */ new Date(`${date}T12:00:00+03:00`) : /* @__PURE__ */ new Date();
-    if (Number.isNaN(anchor.getTime())) return error("Choose a valid date", 400);
-    const range = String(query.period || "") === "last-week" ? currentSaturdayThroughFridayRange(new Date(anchor.getTime() - 7 * DAY)) : currentSaturdayThroughFridayRange(anchor);
-    const rangeTo = Math.min(range.to, Date.now() + 1);
-    const payrollContext = context.role === "owner" ? { ...context, branchId: void 0 } : context;
-    const data = await loadStaffEarningsData(payrollContext);
-    const selectedStaff = data.staff.filter((member) => String(member.id) === staffId);
-    if (!selectedStaff.length) return error("Staff member not found", 404);
-    const staffById = new Map(data.staffById);
-    const allLines = calculateUnpaidStaffEarnings(data.orders, [], data.appointments, range.from, rangeTo);
-    const paidItems = data.payrollItems.length ? paystackConfirmedPayoutItems(data.payoutItems, data.payrollItems) : data.payoutItems.filter((item) => !item.deletedAt);
-    const paidKeys = new Set(paidItems.map((item) => String(item.itemKey || "")));
-    const appointmentsById = new Map(data.appointments.map((item) => [String(item.id), item]));
-    const services = [];
-    for (const order of data.orders) {
-      const appointment = appointmentsById.get(String(order.appointmentId || ""));
-      for (const [index, item] of (Array.isArray(order.items) ? order.items : []).entries()) {
-        if (item.type !== "service") continue;
-        const baseKey = `${order.id}:${index}`;
-        const distribution = allLines.filter((line) => line.orderId === String(order.id) && (line.itemKey === baseKey || line.itemKey.startsWith(`${baseKey}:`))).map((line) => ({
-          itemKey: line.itemKey,
-          staffId: line.staffId,
-          staffName: staffById.get(line.staffId)?.name || "Unknown staff",
-          role: line.role === "assistant" ? "assistant" : line.itemKey.endsWith(":co-staff") ? "co-staff" : line.itemKey.endsWith(":third-staff") ? "third-staff" : "primary",
-          amount: line.amount,
-          paid: paidKeys.has(line.itemKey)
-        }));
-        if (!distribution.some((line) => line.staffId === staffId)) continue;
-        const serviceRevenue = Number(item.lineTotalAfterDiscount ?? Number(item.price || 0) * Number(item.qty || 1)) || 0;
-        const assistantFee = Math.max(0, Number(item.assistantPayment ?? item.helperDeduction ?? 0));
-        services.push({
-          orderId: String(order.id),
-          createdAt: Number(order.createdAt || 0),
-          appointmentId: appointment?.id || null,
-          appointmentDate: appointment?.date || null,
-          appointmentTime: appointment?.time || null,
-          cardNumber: appointment?.cardNumber || null,
-          customerName: order.customerName || appointment?.customerName || "Customer",
-          appointmentStatus: appointment?.status || null,
-          serviceName: String(item.name || "Service"),
-          qty: Number(item.qty || 1),
-          serviceRevenue,
-          productCost: Math.max(0, Number(item.productCost || 0)),
-          assistantFee,
-          commissionBase: Math.max(0, Number(item.commissionBase ?? serviceRevenue - Number(item.productCost || 0) - assistantFee) || 0),
-          distribution
-        });
-      }
-    }
-    services.sort((first, second) => second.createdAt - first.createdAt);
-    return json({ period: { from: range.from, to: rangeTo }, staff: selectedStaff, services });
   }],
   "GET /api/staff/me/earnings": [async () => {
     const context = currentContext();
@@ -31150,20 +31222,31 @@ New temporary password: ${newPassword}`, account.id);
     const data = await loadStaffEarningsData(context);
     const now = Date.now();
     const todayRange = nairobiDayRange(nairobiDateString());
-    const weekRange = currentSaturdayThroughFridayRange();
-    const lastWeekRange = currentSaturdayThroughFridayRange(new Date(now - 7 * DAY));
+    const weekRange = currentSaturdayCalendarWeekRange(new Date(now));
+    const lastWeekRange = mostRecentSaturdayThroughFridayRange(new Date(now));
     const fortnightFrom = weekRange.from - 7 * DAY;
     const orderLines = calculateUnpaidStaffEarnings(data.orders, [], data.appointments, 0, Number.MAX_SAFE_INTEGER).filter((line) => line.staffId === String(context.staffId) && line.currency === "KES");
-    const appointmentLines = completedAppointmentStaffEarnings(data.appointments, data.orders, String(context.staffId), 0, Number.MAX_SAFE_INTEGER).filter((line) => line.currency === "KES");
+    const appointmentLines = completedAppointmentStaffEarnings(
+      data.appointments,
+      data.orders,
+      String(context.staffId),
+      0,
+      Number.MAX_SAFE_INTEGER
+    ).filter((line) => line.currency === "KES");
     const allLines = [...orderLines, ...appointmentLines];
     const paidItems = data.payrollItems.length ? paystackConfirmedPayoutItems(data.payoutItems, data.payrollItems) : data.payoutItems.filter((item) => !item.deletedAt);
     const paidKeys = new Set(paidItems.map((item) => String(item.itemKey || "")));
     const ordersById = new Map(data.orders.map((order) => [String(order.id), order]));
     const appointmentsById = new Map(data.appointments.map((item) => [String(item.id), item]));
+    const appointmentForLine = (line) => {
+      if (String(line.orderId).startsWith("appointment:")) {
+        return appointmentsById.get(String(line.orderId).slice("appointment:".length));
+      }
+      const order = ordersById.get(String(line.orderId));
+      return appointmentsById.get(String(order?.appointmentId || ""));
+    };
     const earningDate = (line) => {
-      const order = ordersById.get(line.orderId);
-      const appointment = appointmentsById.get(String(order?.appointmentId || ""));
-      const date = String(appointment?.date || "");
+      const date = String(appointmentForLine(line)?.date || "");
       const appointmentDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00+03:00`) : Number.NaN;
       return Number.isFinite(appointmentDate) ? appointmentDate : Number(line.createdAt || 0);
     };
@@ -31175,8 +31258,8 @@ New temporary password: ${newPassword}`, account.id);
     const lastWeekLines = unpaid(inRange(allLines, lastWeekRange.from, lastWeekRange.to));
     const fortnightLines = unpaid(inRange(allLines, fortnightFrom, Math.min(weekRange.to, now + 1)));
     const describeWork = (line) => {
-      const order = ordersById.get(line.orderId);
-      const appointment = appointmentsById.get(String(order?.appointmentId || ""));
+      const appointment = appointmentForLine(line);
+      const order = ordersById.get(String(line.orderId));
       return {
         serviceName: line.serviceName,
         customerName: order?.customerName || appointment?.customerName || "Customer",
@@ -31190,13 +31273,7 @@ New temporary password: ${newPassword}`, account.id);
       };
     };
     const completedWork = weekLines.filter((line) => line.amount > 0).map(describeWork);
-    const lastWeekWork = lastWeekLines.filter((line) => line.amount > 0).map((line) => ({
-      serviceName: line.serviceName,
-      appointmentDate: appointmentsById.get(String(ordersById.get(line.orderId)?.appointmentId || ""))?.date || null,
-      createdAt: line.createdAt,
-      role: line.role,
-      amount: line.amount
-    }));
+    const lastWeekWork = lastWeekLines.filter((line) => line.amount > 0).map(describeWork);
     const paidHistory = allLines.filter((line) => paidKeys.has(line.itemKey) && line.amount > 0).map((line) => ({
       serviceName: line.serviceName,
       createdAt: line.createdAt,
@@ -31204,7 +31281,11 @@ New temporary password: ${newPassword}`, account.id);
       role: line.role,
       amount: line.amount
     })).sort((first, second) => second.createdAt - first.createdAt);
-    const earnings = (lines) => ({ commission: total(lines, "commission"), assistant: total(lines, "assistant"), total: total(lines) });
+    const earnings = (lines) => ({
+      commission: total(lines, "commission"),
+      assistant: total(lines, "assistant"),
+      total: total(lines)
+    });
     return json({
       today: earnings(todayLines),
       week: earnings(weekLines),
@@ -31218,10 +31299,22 @@ New temporary password: ${newPassword}`, account.id);
   "GET /api/payroll/staff": [async ({ query }) => {
     const context = currentContext();
     if (!context) return error("Please log in.", 401);
-    const payrollContext = context.role === "owner" ? { ...context, branchId: void 0 } : context;
+    const requestedBranchId = String(query.branchId || "").trim();
+    const payrollContext = context.role === "owner" ? { ...context, branchId: requestedBranchId || void 0 } : context;
     const data = await loadStaffEarningsData(payrollContext);
-    const range = String(query.period || "current") === "last-week" ? currentSaturdayThroughFridayRange(new Date(Date.now() - 7 * DAY)) : currentSaturdayThroughFridayRange();
-    const lines = calculateUnpaidStaffEarnings(data.orders, data.payoutItems, data.appointments, range.from, range.to, data.payrollItems).filter((line) => line.currency === "KES");
+    const period = String(query.period || "current");
+    const range = period === "last-week" ? mostRecentSaturdayThroughFridayRange() : period === "this-week" ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
+    const orderLines = calculateUnpaidStaffEarnings(data.orders, data.payoutItems, data.appointments, range.from, range.to, data.payrollItems).filter((line) => line.currency === "KES");
+    const appointmentLines = data.staff.flatMap((member) => completedAppointmentStaffEarnings(
+      data.appointments,
+      data.orders,
+      String(member.id),
+      range.from,
+      range.to,
+      data.payoutItems,
+      data.payrollItems
+    )).filter((line) => line.currency === "KES");
+    const lines = [...orderLines, ...appointmentLines];
     const items = data.staff.map((member) => {
       const staffLines = lines.filter((line) => line.staffId === String(member.id));
       return {
@@ -31236,7 +31329,7 @@ New temporary password: ${newPassword}`, account.id);
     const context = currentContext();
     if (!context) return error("Please log in.", 401);
     const { items: appointments } = await db.list("appointments", { limit: 1e4 });
-    const items = appointments.filter((item) => !item.deletedAt && item.status === "completed" && (context.role === "admin" || !context.branchId || !item.branchId || item.branchId === context.branchId)).map((item) => ({ id: item.id, customerId: item.customerId || null, customerName: item.customerName || "Customer", lastAppointmentDate: item.date, lastServiceName: item.serviceName || "Service", daysSinceCompleted: Math.max(0, Math.floor((Date.now() - (/* @__PURE__ */ new Date(`${item.date}T00:00:00+03:00`)).getTime()) / DAY)), isRebooked: false })).slice(0, 500);
+    const items = appointments.filter((item) => !item.deletedAt && item.status === "completed" && (context.role === "admin" || !context.branchId || item.branchId === context.branchId)).map((item) => ({ id: item.id, customerId: item.customerId || null, customerName: item.customerName || "Customer", lastAppointmentDate: item.date, lastServiceName: item.serviceName || "Service", daysSinceCompleted: Math.max(0, Math.floor((Date.now() - (/* @__PURE__ */ new Date(`${item.date}T00:00:00+03:00`)).getTime()) / DAY)), isRebooked: false })).slice(0, 500);
     return json({ items });
   }],
   "POST /api/earnings/delete": [async ({ body }) => {
@@ -31290,11 +31383,11 @@ New temporary password: ${newPassword}`, account.id);
         results.push({ id: itemId, staffId: recipient.staffId, status: response.ok ? "submitted" : "failed", response: bodyResult });
       }
       const failedCount = results.filter((result) => result.status === "failed").length;
-      await db.update("payroll_batches", [{ id: batchId, record: { id: batchId, status: failedCount ? "partial" : "submitted", totalKES: cleanRecipients.reduce((sum, recipient) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, sentCount: results.length - failedCount, failedCount, createdAt: now } }]);
+      await db.update("payroll_batches", [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: null, provider: "paystack", status: failedCount ? "partial" : "submitted", totalKES: cleanRecipients.reduce((sum, recipient) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, sentCount: results.length - failedCount, failedCount, createdAt: now } }]);
       await audit("submitted", "payroll_batch", { id: batchId, employeeCount: cleanRecipients.length, failedCount }, "owner");
       return json({ id: batchId, totalKES: cleanRecipients.reduce((sum, recipient) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, sentCount: results.length - failedCount, failedCount, status: failedCount ? "failed" : "submitted" });
     } catch (cause) {
-      await db.update("payroll_batches", [{ id: batchId, record: { id: batchId, status: "failed", totalKES: cleanRecipients.reduce((sum, recipient) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, failedCount: cleanRecipients.length, createdAt: now, error: cause instanceof Error ? cause.message : "Payroll failed" } }]);
+      await db.update("payroll_batches", [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: null, provider: "paystack", status: "failed", totalKES: cleanRecipients.reduce((sum, recipient) => sum + recipient.amountKES, 0), employeeCount: cleanRecipients.length, failedCount: cleanRecipients.length, createdAt: now, error: cause instanceof Error ? cause.message : "Payroll failed" } }]);
       return error(cause instanceof Error ? cause.message : "Payroll transfer failed", 502);
     }
   }],
@@ -31374,6 +31467,9 @@ New temporary password: ${newPassword}`, account.id);
     const requestedIds = Array.isArray(body?.staffIds) ? Array.from(new Set(body.staffIds.map((id) => String(id || "").trim()).filter(Boolean))) : [];
     if (!requestedIds.length) return error("Select at least one staff member for payroll.", 400);
     if (requestedIds.length > 100) return error("Paystack bulk transfers support up to 100 recipients per batch.", 400);
+    const period = String(body?.period || "current");
+    if (period !== "current" && period !== "last-week" && period !== "this-week") return error("Choose a valid payroll period.", 400);
+    const { from, to } = period === "last-week" ? mostRecentSaturdayThroughFridayRange() : period === "this-week" ? currentSaturdayCalendarWeekRange() : currentSaturdayThroughFridayRange();
     const [{ items: staffRows }, { items: orders }, { items: payoutItems }, { items: appointments }, { items: payrollItems }] = await Promise.all([
       db.list("staff", { limit: 2e3 }),
       db.list("orders", { limit: 5e3 }),
@@ -31381,7 +31477,8 @@ New temporary password: ${newPassword}`, account.id);
       db.list("appointments", { limit: 5e3 }),
       db.list("payroll_items", { limit: 5e3 })
     ]);
-    const payrollContext = context.role === "owner" ? { ...context, branchId: void 0 } : context;
+    const requestedBranchId = String(body?.branchId || "").trim();
+    const payrollContext = context.role === "owner" ? { ...context, branchId: requestedBranchId || void 0 } : context;
     const members = staffRows.filter((member) => !member.deletedAt && member.employmentStatus !== "laid-off" && contextIncludesRecord(member, context) && (!payrollContext.branchId || member.branchId === payrollContext.branchId) && requestedIds.includes(String(member.id)));
     if (!members.length) return error("No active staff records are available for this payroll batch.", 400);
     if (members.length !== requestedIds.length) return error("One or more selected staff members are not available in this salon or branch.", 400);
@@ -31394,8 +31491,17 @@ New temporary password: ${newPassword}`, account.id);
     const tenantPayrollItems = payrollItems.filter((item) => contextIncludesRecord(item, context));
     const scopedBranchOrders = branchScopedPayrollOrders(tenantOrders, tenantAppointments, staffById, payrollContext);
     const branchPayoutItems = branchScopedPayrollPayoutItems(tenantPayoutItems, payrollContext);
-    const { from, to } = currentSaturdayThroughFridayRange();
-    const earnings = calculateUnpaidStaffEarnings(scopedBranchOrders, branchPayoutItems, tenantAppointments, from, to, tenantPayrollItems).filter((line) => staffById.has(line.staffId) && line.currency === "KES");
+    const orderEarnings = calculateUnpaidStaffEarnings(scopedBranchOrders, branchPayoutItems, tenantAppointments, from, to, tenantPayrollItems);
+    const appointmentEarnings = members.flatMap((member) => completedAppointmentStaffEarnings(
+      tenantAppointments,
+      scopedBranchOrders,
+      String(member.id),
+      from,
+      to,
+      branchPayoutItems,
+      tenantPayrollItems
+    ));
+    const earnings = [...orderEarnings, ...appointmentEarnings].filter((line) => staffById.has(line.staffId) && line.currency === "KES");
     for (const earning of earnings) {
       const lines = earningsByStaffId.get(earning.staffId) || [];
       lines.push(earning);
@@ -31419,7 +31525,7 @@ New temporary password: ${newPassword}`, account.id);
       transfers.push({ member, lines, amountKES, amount, reference: (0, import_node_crypto3.randomBytes)(16).toString("hex") });
     }
     if (!transfers.length) return error("No active staff have non-zero unpaid KES earnings for this payroll period.", 409);
-    const missingRecipient = transfers.find(({ member }) => member.paystackRecipientMode !== "live" || !/^RCP_[A-Za-z0-9]+$/.test(String(member.paystackRecipientCode || "")));
+    const missingRecipient = transfers.find(({ member }) => member.paystackRecipientMode !== "live" || !/^RCP_[A-Za-z0-9]+$/.test(String(member.paystackRecipientCode)));
     if (missingRecipient) return error(`Sync Paystack recipients before sending. ${missingRecipient.member.name} does not have a live recipient code.`, 409);
     if (new Set(transfers.map((transfer) => transfer.member.paystackRecipientCode)).size !== transfers.length) return error("Each staff member must have a unique Paystack recipient code.", 400);
     const invalidTransfer = transfers.find((transfer) => {
@@ -31486,7 +31592,7 @@ New temporary password: ${newPassword}`, account.id);
         const message = thirdPartyPayoutsDisabled ? "Paystack has not enabled third-party payouts for this account. No payroll was sent. Contact Paystack to enable transfers, then retry." : `Paystack rejected the batch (HTTP ${response.status}): ${providerMessage}${providerErrorDetails.length ? ` ${providerErrorDetails.join("; ")}` : ""}`;
         const providerFailure = { status: response.status, message: providerMessage, errors: providerErrors };
         await db.update("payroll_items", itemIds.map((id, index) => ({ id, record: { ...payrollRecords[index], id, status: "failed", error: message, providerFailure } })));
-        await db.update("payroll_batches", [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: payrollContext.branchId || null, provider: "paystack", status: "failed", totalKES, employeeCount: transfers.length, failedCount: transfers.length, createdAt: now, error: message, providerFailure } }]);
+        await db.update("payroll_batches", [{ id: batchId, record: { id: batchId, tenantId: context.tenantId, branchId: null, provider: "paystack", status: "failed", totalKES, employeeCount: transfers.length, failedCount: transfers.length, createdAt: now, error: message, providerFailure } }]);
         return error(message, thirdPartyPayoutsDisabled ? 503 : 502);
       }
       const acceptedRows = Array.isArray(resultBody.data) ? resultBody.data : Array.isArray(resultBody.data?.success) ? resultBody.data.success : [];
@@ -31598,9 +31704,11 @@ New temporary password: ${newPassword}`, account.id);
       cutoff = selectedDay.from;
       rangeEnd = selectedDay.to;
     } else if (range === "today") {
-      const d2 = /* @__PURE__ */ new Date();
-      d2.setHours(0, 0, 0, 0);
-      cutoff = d2.getTime();
+      const todayRange = nairobiDayRange(nairobiDateString());
+      if (todayRange) {
+        cutoff = todayRange.from;
+        rangeEnd = todayRange.to;
+      }
     } else if (range === "week") cutoff = currentSundayThroughNowRange().from;
     else if (range === "month") cutoff = now - 30 * DAY;
     else cutoff = 0;
@@ -31628,11 +31736,10 @@ New temporary password: ${newPassword}`, account.id);
     const rangeOrders = orders.filter((order) => {
       if (order.deletedAt) return false;
       const createdAt = Number(order.createdAt || 0);
-      if (!selectedDay) return createdAt >= cutoff && (rangeEnd === null || createdAt < rangeEnd);
-      if (!order.appointmentId) return createdAt >= selectedDay.from && createdAt < selectedDay.to;
-      const appointment = appointmentById.get(String(order.appointmentId));
-      return Boolean(appointment && !appointment.deletedAt && appointment.status === "completed" && appointment.date === requestedDate);
+      return !selectedDay && createdAt >= cutoff && (rangeEnd === null || createdAt < rangeEnd) || selectedDay && !order.appointmentId && createdAt >= selectedDay.from && createdAt < selectedDay.to || selectedDay && order.appointmentId && appointmentById.get(String(order.appointmentId))?.date === requestedDate;
     });
+    const reportStaffEarnings = calculateReportStaffEarnings(rangeOrders, appts, staffAll);
+    const staffEarnings = new Map(reportStaffEarnings.map((item) => [`${item.staffId}|${item.currency}`, item]));
     const paymentMethodTotals = { Cash: 0, Card: 0, "M-Pesa": 0 };
     const revenueByCurrency = {};
     for (const o of rangeOrders) {
@@ -31644,26 +31751,11 @@ New temporary password: ${newPassword}`, account.id);
     let productCost = 0;
     const commissionsByCurrency = {};
     const staffRevenue = /* @__PURE__ */ new Map();
-    const staffEarnings = /* @__PURE__ */ new Map();
-    const addStaffEarning = (staffId, currency, values) => {
-      if (!staffId) return;
-      const id = String(staffId);
-      const member = staffById.get(id);
-      const key = `${id}|${currency}`;
-      const entry = staffEarnings.get(key) || { staffId: id, name: member?.name || "Unknown", currency, revenue: 0, commission: 0, assistantEarnings: 0, helperDeductions: 0, count: 0 };
-      entry.revenue += values.revenue || 0;
-      entry.commission += values.commission || 0;
-      entry.assistantEarnings += values.assistantEarnings || 0;
-      entry.helperDeductions += values.helperDeductions || 0;
-      entry.count += values.count || 0;
-      staffEarnings.set(key, entry);
-    };
-    for (const member of staffAll) addStaffEarning(member.id, "KES", {});
     const serviceRevenue = /* @__PURE__ */ new Map();
     const commissionByClient = [];
     const topServicesMap = /* @__PURE__ */ new Map();
     for (const order of rangeOrders) {
-      const appointment = appointmentById.get(String(order.appointmentId || ""));
+      const appointment = appointmentById.get(String(order.appointmentId));
       for (const item of order.items || []) {
         if (item.type !== "service") continue;
         const currency = item.currency === "USD" ? "USD" : "KES";
@@ -31676,19 +31768,12 @@ New temporary password: ${newPassword}`, account.id);
         topServicesMap.set(`${name}|${currency}`, serviceEntry);
         const primaryStaffId = item.staffId || appointment?.staffId;
         const staffIds = Array.from(new Set([primaryStaffId, item.coStaffId, item.thirdStaffId].filter(Boolean)));
-        const assistantFee = Math.max(0, Number(item.assistantPayment || item.helperDeduction || 0));
         for (const staffId of staffIds) {
           const member = staffById.get(String(staffId));
           if (!member) continue;
           const commissionItem = primaryStaffId === item.staffId ? item : { ...item, staffId: primaryStaffId };
           const commission = staffCommission(commissionItem, staffId);
           commissionsByCurrency[currency] = (commissionsByCurrency[currency] || 0) + commission;
-          addStaffEarning(staffId, currency, {
-            revenue,
-            commission,
-            helperDeductions: String(staffId) === String(primaryStaffId || "") ? assistantFee : 0,
-            count: quantity
-          });
           commissionByClient.push({
             clientId: order.customerId || null,
             clientName: order.customerName || "Customer",
@@ -31701,7 +31786,6 @@ New temporary password: ${newPassword}`, account.id);
             createdAt: Number(order.createdAt || 0)
           });
         }
-        if (item.helperStaffId) addStaffEarning(item.helperStaffId, currency, { assistantEarnings: assistantFee, count: quantity });
         productCost += Number(item.productCost || 0) * quantity;
       }
     }
@@ -31737,7 +31821,7 @@ New temporary password: ${newPassword}`, account.id);
       topStaff: Array.from(staffEarnings.values()).sort((a2, b2) => (b2.revenue || 0) - (a2.revenue || 0)).slice(0, 10),
       topServices: Array.from(topServicesMap.values()).sort((a2, b2) => b2.revenue - a2.revenue).slice(0, 10),
       commissionByClient: commissionByClient.slice(-50).reverse(),
-      staffEarnings: Array.from(staffEarnings.values()).sort((a2, b2) => (b2.revenue || 0) - (a2.revenue || 0)),
+      staffEarnings: reportStaffEarnings.sort((a2, b2) => b2.revenue - a2.revenue),
       trend
     };
     return json(result);
@@ -31778,7 +31862,7 @@ New temporary password: ${newPassword}`, account.id);
     const { items: payouts } = await db.list("payout_items", { limit: 1e4 });
     const now = Date.now();
     const weekRange = currentSaturdayThroughFridayRange();
-    const lastWeekRange = currentSaturdayThroughFridayRange(new Date(now - 7 * DAY));
+    const lastWeekRange = mostRecentSaturdayThroughFridayRange();
     const monthRange = currentSundayThroughNowRange();
     const lastMonthRange = currentSundayThroughNowRange(new Date(now - 30 * DAY));
     const staffIds = staff.map((member) => String(member.id));
@@ -32260,9 +32344,9 @@ Offer ends: ${promotion.endDate}` : ""}`;
     if (!customerId || !planId || !receipt) return error("Customer, plan, and a completed M-Pesa receipt are required", 400);
     const [customer] = await db.get("customers", [customerId]);
     const [account] = await db.get("accounts", [context.accountId]);
-    const { items: plans } = await db.list("membership_plans", { limit: 100 });
-    const plan = plans.find((item) => item.id === planId && !item.deletedAt);
-    if (!customer || customer.deletedAt || !account || !plan) return error("Customer or membership plan not found", 404);
+    const [appointment] = await db.get("appointments", [appointmentId]);
+    const [plan] = await db.get("membership_plans", [planId]);
+    if (!customer || !account || !plan) return error("Customer or membership plan not found", 404);
     const emailMatches = Boolean(account.email && customer.email && String(account.email).toLowerCase() === String(customer.email).toLowerCase());
     const phoneMatches = Boolean(account.phone && customer.phone && normalizeCustomerPhone(account.phone) === normalizeCustomerPhone(customer.phone));
     if (!emailMatches && !phoneMatches) return error("This customer profile does not belong to your account", 403);
@@ -32289,20 +32373,20 @@ Offer ends: ${promotion.endDate}` : ""}`;
     const context = currentContext();
     if (!context || context.role !== "customer") return error("Customer login is required to submit an appointment review", 403);
     const customerId = String(body?.customerId || "");
-    const appointmentId = String(body?.appointmentId || "");
+    const appointmentId2 = String(body?.appointmentId || "");
     const rating = Number(body?.rating);
-    if (!customerId || !appointmentId || !Number.isInteger(rating) || rating < 1 || rating > 5) return error("A completed appointment and rating from 1 to 5 are required", 400);
+    if (!customerId || !appointmentId2 || !Number.isInteger(rating) || rating < 1 || rating > 5) return error("A completed appointment and rating from 1 to 5 are required", 400);
     const [customer] = await db.get("customers", [customerId]);
     const [account] = await db.get("accounts", [context.accountId]);
-    const [appointment] = await db.get("appointments", [appointmentId]);
-    if (!customer || !account || !appointment || appointment.deletedAt || appointment.status !== "completed" || String(appointment.customerId || "") !== customerId || !(account.email && String(account.email).toLowerCase() === String(customer.email || "").toLowerCase() || account.phone && normalizeCustomerPhone(account.phone) === normalizeCustomerPhone(customer.phone))) return error("Reviews are available only for your completed appointments", 403);
+    const [appointment] = await db.get("appointments", [appointmentId2]);
+    if (!customer || !account || !appointment || appointment.deletedAt || appointment.status !== "completed" || String(appointment.customerId || "") !== customerId || !(account.email && String(account.email).toLowerCase() === String(customer.email).toLowerCase() || account.phone && normalizeCustomerPhone(account.phone) === normalizeCustomerPhone(customer.phone))) return error("Reviews are available only for your completed appointments", 403);
     const { items: existing } = await db.list("reviews", { limit: 5e3 });
-    if (existing.some((item) => !item.deletedAt && item.appointmentId === appointmentId && item.customerId === customerId)) return error("This appointment already has a review", 409);
+    if (existing.some((item) => !item.deletedAt && item.appointmentId === appointmentId2 && item.customerId === customerId)) return error("This appointment already has a review", 409);
     const review = {
       id: `review-${(0, import_node_crypto3.randomBytes)(8).toString("hex")}`,
       tenantId: context.tenantId,
       branchId: appointment.branchId || context.branchId || "",
-      appointmentId,
+      appointmentId: appointmentId2,
       customerId,
       customerName: customer.name,
       staffId: appointment.staffId || null,
@@ -32364,7 +32448,7 @@ Offer ends: ${promotion.endDate}` : ""}`;
   }],
   "POST /api/complaints": [async ({ body }) => {
     const context = currentContext();
-    if (!context || !["owner", "admin", "manager", "receptionist", "barber"].includes(context.role)) return error("Only staff can submit a complaint", 403);
+    if (!context || !["owner", "admin", "manager", "receptionist", "barber"].includes(context.role)) return error("Only the owner or administrator can respond to complaints", 403);
     const targetType = String(body?.targetType || "");
     const targetName = String(body?.targetName || "").trim();
     const category = String(body?.category || "").trim();
@@ -32422,7 +32506,6 @@ Offer ends: ${promotion.endDate}` : ""}`;
   }],
   "GET /api/messages": [async ({ query }) => {
     const context = currentContext();
-    if (!context || !["owner", "admin", "manager", "receptionist", "barber"].includes(context.role)) return error("Staff access is required", 403);
     const channel = String(query.channel || "team");
     const { items } = await db.list("messages", { limit: 500 });
     return json({ items: items.filter((item) => !item.deletedAt && item.channel === channel).sort((first, second) => Number(first.createdAt || 0) - Number(second.createdAt || 0)) });

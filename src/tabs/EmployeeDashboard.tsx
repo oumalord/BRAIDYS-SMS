@@ -69,14 +69,20 @@ function EmployeeDashboard({ account, onAddService }: { account: { name?: string
       void loadAppointments();
       loadEarnings();
     };
+    const refreshImmediately = () => {
+      void loadAppointments();
+      loadEarnings();
+    };
     const earningsRefresh = window.setInterval(refreshWhenVisible, 10000);
     window.addEventListener('focus', refreshWhenVisible);
     document.addEventListener('visibilitychange', refreshWhenVisible);
+    window.addEventListener('braidys:appointment-completed', refreshImmediately);
     return () => {
       active = false;
       window.clearInterval(earningsRefresh);
       window.removeEventListener('focus', refreshWhenVisible);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
+      window.removeEventListener('braidys:appointment-completed', refreshImmediately);
     };
   }, [account.staffId]);
 
