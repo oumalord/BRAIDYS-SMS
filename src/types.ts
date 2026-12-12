@@ -321,7 +321,7 @@ export interface DashboardData {
   expenseTotal: number;
   productCost: number;
   commissionsByCurrency: Record<string, number>;
-  staffEarningsByCurrency?: Record<string, number>;
+  staffEarningsByCurrency: Record<string, number>;
   estimatedProfitByCurrency: Record<string, number>;
   todaysAppointmentsCount: number;
   upcomingAppointments: Appointment[];

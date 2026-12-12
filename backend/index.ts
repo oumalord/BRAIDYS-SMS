@@ -1,6 +1,6 @@
 import { router, json, error, db, ai, storage, currentContext, withRequestContext } from './runtime.ts';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayCalendarWeekRange, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, staffAppointmentMinutes, staffCommission } from './earnings.ts';
+import { calculateEstimatedProfitByCurrency, calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayCalendarWeekRange, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, staffAppointmentMinutes, staffCommission } from './earnings.ts';
 import { hasSufficientPaystackPrincipalBalance, toPaystackMinorAmount, verifyPaystackSignature } from './paystack.ts';
 
 const DAY = 24 * 3600 * 1000;
@@ -1952,6 +1952,12 @@ export const handler = router({
         || selectedDay && !order.appointmentId && createdAt >= selectedDay.from && createdAt < selectedDay.to
         || selectedDay && order.appointmentId && appointmentById.get(String(order.appointmentId))?.date === requestedDate;
     });
+    const rangeExpenses = (expensesAll as any[]).filter(expense => {
+      if (expense.deletedAt) return false;
+      const expenseDate = expense.date ? nairobiDayRange(String(expense.date)) : null;
+      const expenseAt = expenseDate?.from ?? Number(expense.createdAt || 0);
+      return expenseAt >= cutoff && (rangeEnd === null || expenseAt < rangeEnd);
+    });
     const reportStaffEarnings = calculateReportStaffEarnings(rangeOrders, appts, staffAll);
     const staffEarnings = new Map(reportStaffEarnings.map(item => [`${item.staffId}|${item.currency}`, item]));
     const paymentMethodTotals: Record<'Cash' | 'Card' | 'M-Pesa', number> = { Cash: 0, Card: 0, 'M-Pesa': 0 };
@@ -2020,18 +2026,26 @@ export const handler = router({
       trend.push({ date: key, revenue });
     }
 
+    const expenseTotal = rangeExpenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+    const staffEarningsByCurrency = reportStaffEarnings.reduce((totals, earning) => {
+      totals[earning.currency] = (totals[earning.currency] || 0) + earning.commission + earning.assistantEarnings;
+      return totals;
+    }, {} as Record<string, number>);
     const result = {
       range,
       revenueByCurrency,
       ordersCount: rangeOrders.length,
       paymentMethodTotals,
-      expenseTotal: (expensesAll as any[]).filter(expense => !expense.deletedAt).reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
+      expenseTotal,
       productCost,
       commissionsByCurrency,
-      estimatedProfitByCurrency: {
-        KES: Number(revenueByCurrency.KES || 0) - productCost - Number((expensesAll as any[]).filter(expense => !expense.deletedAt).reduce((sum, expense) => sum + Number(expense.amount || 0), 0)),
-        USD: Number(revenueByCurrency.USD || 0),
-      },
+      staffEarningsByCurrency,
+      estimatedProfitByCurrency: calculateEstimatedProfitByCurrency(
+        revenueByCurrency,
+        productCost,
+        expenseTotal,
+        staffEarningsByCurrency,
+      ),
       todaysAppointmentsCount: appts.filter((appointment: any) => appointment.date === nairobiDateString()).length,
       upcomingAppointments: appts.filter((appointment: any) => !['cancelled', 'no-show', 'completed'].includes(appointment.status)).slice(0, 20),
       activeStaffCount: (staffAll as any[]).filter((member: any) => !member.deletedAt && member.employmentStatus !== 'laid-off').length,

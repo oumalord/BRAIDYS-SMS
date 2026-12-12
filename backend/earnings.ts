@@ -87,6 +87,18 @@ export function calculateReportStaffEarnings(orders: any[], appointments: any[],
   return Array.from(earnings.values());
 }
 
+export function calculateEstimatedProfitByCurrency(
+  revenueByCurrency: Record<string, number>,
+  productCost: number,
+  expenseTotal: number,
+  staffEarningsByCurrency: Record<string, number>,
+): Record<string, number> {
+  return {
+    KES: Number(revenueByCurrency.KES || 0) - productCost - expenseTotal - Number(staffEarningsByCurrency.KES || 0),
+    USD: Number(revenueByCurrency.USD || 0) - Number(staffEarningsByCurrency.USD || 0),
+  };
+}
+
 export function staffAppointmentMinutes(appointment: any, staffId: unknown): number {
   const items = Array.isArray(appointment?.items) ? appointment.items : [];
   const assigned = items.filter((item: any) => String(item.staffId || '') === String(staffId || ''));

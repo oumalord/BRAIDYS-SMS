@@ -33,7 +33,7 @@ function OwnerReport({ range }: { range: Range }) {
   if (loading || !data) return <LoadingState label="Building report…" />;
 
   const revenueKES = data.revenueByCurrency.KES || 0;
-  const commissionsKES = data.commissionsByCurrency.KES || 0;
+  const staffEarningsKES = data.staffEarningsByCurrency.KES || 0;
   const profitKES = data.estimatedProfitByCurrency.KES || 0;
 
   const commissionStatement = staff.map(s => {
@@ -55,7 +55,7 @@ function OwnerReport({ range }: { range: Range }) {
       ['Card payments (KES)', data.paymentMethodTotals.Card],
       ['M-Pesa payments (KES)', data.paymentMethodTotals['M-Pesa']],
       ['Product Cost (KES)', data.productCost],
-      ['Staff earnings (KES)', commissionsKES],
+      ['Staff earnings (KES)', staffEarningsKES],
       ['Expenses (KES)', data.expenseTotal],
       ['Net Profit after commission and expenses (KES)', profitKES],
       [],
@@ -70,7 +70,7 @@ function OwnerReport({ range }: { range: Range }) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Revenue" value={fmtMoney(revenueKES, 'KES')} icon={TrendingUp} tone="success" />
         <StatCard label="Commission Rate" value="50%" sub="After product and helper deductions" icon={Users} />
-        <StatCard label="Staff Earnings" value={fmtMoney(commissionsKES, 'KES')} icon={Users} />
+        <StatCard label="Staff Earnings" value={fmtMoney(staffEarningsKES, 'KES')} icon={Users} />
         <StatCard label="Net Profit" value={fmtMoney(profitKES, 'KES')} icon={TrendingUp} tone={profitKES >= 0 ? 'success' : 'danger'} />
       </div>
 

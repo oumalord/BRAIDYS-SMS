@@ -204,7 +204,7 @@ function Finance() {
   };
 
   const revenueKES = data?.revenueByCurrency.KES || 0;
-  const staffEarningsKES = data?.commissionsByCurrency.KES || 0;
+  const staffEarningsKES = data?.staffEarningsByCurrency.KES || 0;
   const profitKES = data?.estimatedProfitByCurrency.KES || 0;
   const payrollDateFormatter = new Intl.DateTimeFormat(undefined, { timeZone: 'Africa/Nairobi', day: '2-digit', month: '2-digit', year: 'numeric' });
   const payrollDateRange = payrollPeriod

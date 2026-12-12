@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayCalendarWeekRange, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, previousSaturdayThroughYesterdayRange, staffAppointmentMinutes } from '../backend/earnings.ts';
+import { calculateEstimatedProfitByCurrency, calculateReportStaffEarnings, calculateUnpaidStaffEarnings, completedAppointmentStaffEarnings, currentSaturdayCalendarWeekRange, currentSaturdayThroughFridayRange, currentSundayThroughNowRange, mostRecentSaturdayThroughFridayRange, paystackConfirmedPayoutItems, previousSaturdayThroughYesterdayRange, staffAppointmentMinutes } from '../backend/earnings.ts';
 
 const now = new Date(2026, 8, 26, 12, 0, 0).getTime();
 const startOfSunday = new Date(2026, 8, 20, 0, 0, 0).getTime();
@@ -10,6 +10,17 @@ const orderAt = (createdAt: number, item: Record<string, unknown>, extras: Recor
   createdAt,
   items: [{ type: 'service', price: 1000, qty: 1, currency: 'KES', ...item }],
   ...extras,
+});
+
+test('estimated profit subtracts product costs, expenses, commissions, and assistant earnings', () => {
+  const profit = calculateEstimatedProfitByCurrency(
+    { KES: 494030, USD: 100 },
+    0,
+    132352,
+    { KES: 229273, USD: 20 },
+  );
+
+  assert.deepEqual(profit, { KES: 132405, USD: 80 });
 });
 
 test('payroll date range is the previous Saturday through yesterday in Nairobi', () => {
